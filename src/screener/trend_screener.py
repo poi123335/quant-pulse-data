@@ -85,8 +85,10 @@ def evaluate_symbol(
     avg_turnover_20d = float(latest["avg_turnover_20d"]) if pd.notna(latest["avg_turnover_20d"]) else 0.0
 
     high_52w = float(df["high"].tail(252).max())
+    low_52w = float(df["low"].tail(252).min())
     pct_above_ma50 = round(((close - ma50) / ma50) * 100.0, 2) if ma50 > 0 else None
     pct_from_52w_high = round(((close - high_52w) / high_52w) * 100.0, 2) if high_52w > 0 else None
+    pct_above_52w_low = round(((close - low_52w) / low_52w) * 100.0, 2) if low_52w > 0 else None
 
     market_cap = None
     if fundamental and fundamental.get("market_cap") is not None and pd.notna(fundamental.get("market_cap")):
@@ -116,7 +118,18 @@ def evaluate_symbol(
         if not (ma200 > ma200_prev):
             fail_reasons.append(f"ma200_not_rising ({ma200:.2f}<={ma200_prev:.2f})")
 
-    # Rule 5: Liquidity / Turnover filter
+    # Rule 5: 52-week High / Low proximity filters (Minervini Trend Template)
+    if cfg.get("require_near_52w_high", True) and pct_from_52w_high is not None:
+        max_below = float(cfg.get("max_pct_below_52w_high", 25.0))
+        if pct_from_52w_high < -max_below:
+            fail_reasons.append(f"far_from_52w_high ({pct_from_52w_high:.2f}% < -{max_below:.1f}%)")
+
+    if cfg.get("require_above_52w_low", False) and pct_above_52w_low is not None:
+        min_above = float(cfg.get("min_pct_above_52w_low", 25.0))
+        if pct_above_52w_low < min_above:
+            fail_reasons.append(f"too_close_to_52w_low (+{pct_above_52w_low:.2f}% < +{min_above:.1f}%)")
+
+    # Rule 6: Liquidity / Turnover filter
     if avg_turnover_20d < min_turnover:
         fail_reasons.append(
             f"low_turnover ({avg_turnover_20d:,.0f} < {min_turnover:,.0f})"
@@ -136,6 +149,7 @@ def evaluate_symbol(
         "avg_turnover_20d": round(avg_turnover_20d, 2),
         "pct_above_ma50": pct_above_ma50,
         "pct_from_52w_high": pct_from_52w_high,
+        "pct_above_52w_low": pct_above_52w_low,
         "pe_ttm": fundamental.get("pe_ttm") if fundamental else None,
         "roe": fundamental.get("roe") if fundamental else None,
         "revenue_growth": fundamental.get("revenue_growth") if fundamental else None,

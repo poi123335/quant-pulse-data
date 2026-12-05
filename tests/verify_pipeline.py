@@ -111,6 +111,7 @@ def verify_pipeline_e2e() -> None:
                     "WEAK.US,US,Weak Downtrend,Retail,US.WEAK,WEAK,true",
                     "MICRO.US,US,Too Small Cap,Biotech,US.MICRO,MICRO,true",
                     "ILLIQ.HK,HK,Low Turnover HK,Industrial,HK.09999,9999.HK,true",
+                    "FARHIGH.US,US,Far Below 52W High,Tech,US.FARHIGH,FARHIGH,true",
                 ]
             ),
             encoding="utf-8",
@@ -119,12 +120,16 @@ def verify_pipeline_e2e() -> None:
         storage = QuantStorage(settings["paths"]["db_path"], settings["paths"]["csv_dir"])
 
         # Seed deterministic test bars
+        far_df = _make_series(320, 100.0, 0.0022, 0.010, 1_500_000, seed=11).copy()
+        # Inject a spike 120 bars ago so latest close is >30% below 52W high despite intact MAs
+        far_df.loc[far_df.index[-120], "high"] = float(far_df["close"].iloc[-1]) * 1.60
         datasets = [
             ("STRONG.US", "US", _make_series(320, 100.0, 0.0022, 0.012, 1_500_000, seed=11), 500e8),
             ("0700.HK", "HK", _make_series(320, 300.0, 0.0024, 0.010, 1_000_000, seed=7), 35000e8),
             ("WEAK.US", "US", _make_series(320, 150.0, -0.0020, 0.015, 1_200_000, seed=33), 400e8),
             ("MICRO.US", "US", _make_series(320, 50.0, 0.0024, 0.010, 1_000_000, seed=44), 5e8),
             ("ILLIQ.HK", "HK", _make_series(320, 20.0, 0.0024, 0.010, 50_000, seed=55), 200e8),
+            ("FARHIGH.US", "US", far_df, 600e8),
         ]
 
         for sym, mkt, df, mcap in datasets:
@@ -181,6 +186,7 @@ def verify_pipeline_e2e() -> None:
         full_df = pd.read_csv(screen_res["full_csv"]).set_index("symbol")
         assert "market_cap_out_of_range" in str(full_df.loc["MICRO.US", "fail_reasons"])
         assert "low_turnover" in str(full_df.loc["ILLIQ.HK", "fail_reasons"])
+        assert "far_from_52w_high" in str(full_df.loc["FARHIGH.US", "fail_reasons"])
         weak_reasons = str(full_df.loc["WEAK.US", "fail_reasons"])
         assert any(tag in weak_reasons for tag in ("close<=ma50", "ma50<=ma150", "ma150<=ma200")), weak_reasons
         print(f"[PASS] Stage 2 Screener filtered 5 -> {len(passed_syms)} candidates: {sorted(passed_syms)}")

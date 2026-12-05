@@ -1110,25 +1110,50 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("optContractsDisp").textContent = `${qty} 張 (${qty * 100} 股)`;
       document.getElementById("optExpBadge").textContent = `${o.expiry} (${o.dte}D)`;
 
-      let legs = o.primary_legs, cr1 = o.primary_credit_1c, cap1 = o.primary_capital_1c, roc = o.primary_roc_pct, ann = o.primary_ann_yield_pct, pop = o.primary_pop, extra = "";
-      if (mode === "CSP") {
-        legs = `Sell ${o.expiry} $${o.csp.strike}P @ $${o.csp.mid}`;
+      let legsHtml = "";
+      let cr1 = o.primary_credit_1c, cap1 = o.primary_capital_1c, roc = o.primary_roc_pct, ann = o.primary_ann_yield_pct, pop = o.primary_pop, extra = "";
+      const pill = (side, txt) => {
+        const cls = side === "SELL"
+          ? "bg-[var(--secondary)] text-[var(--error)] border border-[var(--border)]"
+          : "bg-[var(--secondary)] text-[var(--success)] border border-[var(--border)]";
+        return `<div class="flex items-center gap-1.5"><span class="px-1.5 py-0.5 rounded text-[11px] font-bold ${cls}">${side}</span><span>${txt}</span></div>`;
+      };
+
+      const effMode = mode === "RECOMMENDED"
+        ? (o.rec_strategy.startsWith("Cash-Secured") ? "CSP" : o.rec_strategy.startsWith("Iron Condor") ? "IC" : o.rec_strategy.startsWith("Bull Put") ? "PCS" : "CSP")
+        : mode;
+
+      if (effMode === "CSP") {
+        legsHtml = pill("SELL", `${qty}張 ${o.expiry} $${o.csp.strike} Put @ $${o.csp.mid}（收期權金）`);
         cr1 = o.csp.credit_1c; cap1 = o.csp.collateral_1c; roc = o.csp.roc_pct; ann = o.csp.ann_yield_pct; pop = o.csp.pop;
         extra = `打和價 $${o.csp.breakeven}（較現價折讓 ${o.csp.buffer_pct}%）`;
-      } else if (mode === "PCS" && o.pcs) {
-        legs = `Sell $${o.pcs.short_strike}P / Buy $${o.pcs.long_strike}P (${o.expiry})`;
+      } else if (effMode === "PCS" && o.pcs) {
+        legsHtml = [
+          pill("SELL", `${qty}張 ${o.expiry} $${o.pcs.short_strike} Put（主要收金）`),
+          pill("BUY", `${qty}張 ${o.expiry} $${o.pcs.long_strike} Put（買保險鎖定最大虧損）`)
+        ].join("");
         cr1 = o.pcs.credit_1c; cap1 = o.pcs.max_risk_1c; roc = o.pcs.roc_pct; ann = o.pcs.ann_yield_pct; pop = o.pcs.pop;
-        extra = `價差寬度 $${o.pcs.width} · 打和價 $${o.pcs.breakeven}`;
-      } else if (mode === "IC" && o.iron_condor) {
+        extra = `淨收 $${o.pcs.credit_per_share}/股 · 價差寬度 $${o.pcs.width} · 打和價 $${o.pcs.breakeven}`;
+      } else if (effMode === "IC" && o.iron_condor) {
         const ic = o.iron_condor;
-        legs = `Put ${ic.put_long}/${ic.put_short} + Call ${ic.call_short}/${ic.call_long} (${o.expiry})`;
+        legsHtml = [
+          pill("SELL", `${qty}張 ${o.expiry} $${ic.put_short} Put（賣下方收金）`),
+          pill("BUY", `${qty}張 ${o.expiry} $${ic.put_long} Put（下方買保險）`),
+          pill("SELL", `${qty}張 ${o.expiry} $${ic.call_short} Call（賣上方收金）`),
+          pill("BUY", `${qty}張 ${o.expiry} $${ic.call_long} Call（上方買保險）`)
+        ].join("");
         cr1 = ic.credit_1c; cap1 = ic.max_risk_1c; roc = ic.roc_pct; ann = ic.ann_yield_pct; pop = ic.pop;
-        extra = `獲利區間 ${ic.profit_range}`;
-      } else if (mode === "CC" && o.covered_call) {
+        extra = `到期股價留於 ${ic.profit_range} 內即賺錢（淨收 $${ic.credit_per_share}/股）`;
+      } else if (effMode === "CC" && o.covered_call) {
         const cc = o.covered_call;
-        legs = `Hold 100sh + Sell ${o.expiry} $${cc.strike}C @ $${cc.mid}`;
+        legsHtml = [
+          pill("BUY", `持有 ${qty * 100} 股 ${o.symbol} 正股（現價 $${o.spot}）`),
+          pill("SELL", `${qty}張 ${o.expiry} $${cc.strike} Call @ $${cc.mid}（收期權金）`)
+        ].join("");
         cr1 = cc.credit_1c; cap1 = Math.round(o.spot * 100); roc = Number(((cr1 / cap1) * 100).toFixed(2)); ann = cc.ann_yield_pct; pop = Number(((1 - Math.abs(cc.delta)) * 100).toFixed(1));
         extra = `若被行權每股額外賺取價差 $${fmt(Math.max(0, cc.strike - o.spot))}`;
+      } else {
+        legsHtml = pill("SELL", `${qty}張 ${o.expiry} $${o.csp.strike} Put @ $${o.csp.mid}`);
       }
 
       const totCr = cr1 * qty;
@@ -1137,7 +1162,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const sl2x = (totCr * 2.0).toFixed(0);
 
       document.getElementById("optSimOutput").innerHTML = `
-        <div class="font-mono font-bold text-[var(--primary)] pb-1.5 border-b border-[var(--border)]">${legs}</div>
+        <div class="font-mono space-y-1.5 pb-2 border-b border-[var(--border)]">${legsHtml}</div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">即時落袋總期權金</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(totCr, 0)}</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">所需擔保 / 最大風險</span><span class="font-mono font-semibold">$${fmt(totCap, 0)}</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">43日回報 / 年化收益</span><span class="font-mono font-bold text-[var(--success)]">${roc}% / ${ann}%</span></div>
@@ -1160,12 +1185,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       tbody.innerHTML = "";
       list.forEach(o => {
         const tb = tierBadge(o.tier);
+        let clearLegs = o.primary_legs;
+        if (o.rec_strategy.startsWith("Iron Condor") && o.iron_condor) {
+          const ic = o.iron_condor;
+          clearLegs = `SELL $${ic.put_short}P / BUY $${ic.put_long}P + SELL $${ic.call_short}C / BUY $${ic.call_long}C`;
+        } else if (o.rec_strategy.startsWith("Bull Put") && o.pcs) {
+          clearLegs = `SELL $${o.pcs.short_strike}P / BUY $${o.pcs.long_strike}P`;
+        } else {
+          clearLegs = `SELL $${o.csp.strike}P @ $${o.csp.mid}`;
+        }
         const tr = document.createElement("tr");
         tr.className = "hover:bg-[var(--secondary)] cursor-pointer transition-colors";
         tr.innerHTML = `
           <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-xs font-sans font-semibold ${tb.cls}">${tb.txt}</span></td>
           <td class="py-2 px-2 font-bold">${o.symbol}<div class="text-xs font-normal text-[var(--muted-foreground)]">$${fmt(o.spot)} (MA50 ${o.pct_ma50 >= 0 ? '+' : ''}${o.pct_ma50}%)</div></td>
-          <td class="py-2 px-2 font-sans"><div class="font-semibold">${o.rec_strategy}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${o.primary_legs}</div></td>
+          <td class="py-2 px-2 font-sans"><div class="font-semibold">${o.rec_strategy}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${clearLegs}</div></td>
           <td class="py-2 px-2 text-right">${o.iv_pct}%<div class="text-xs text-[var(--muted-foreground)]">${o.vrp_ratio}x</div></td>
           <td class="py-2 px-2 text-right font-bold text-[var(--success)]">+$${fmt(o.primary_credit_1c, 0)}</td>
           <td class="py-2 px-2 text-right">$${fmt(o.primary_capital_1c, 0)}</td>

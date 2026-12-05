@@ -58,6 +58,8 @@ def compute_indicators(
     work["atr"] = tr.rolling(atr_period).mean()
     work["high_20d"] = work["high"].rolling(20).max()
     work["low_20d"] = work["low"].rolling(20).min()
+    work["high_52w"] = work["high"].rolling(252, min_periods=ma_long).max()
+    work["low_52w"] = work["low"].rolling(252, min_periods=ma_long).min()
     return work
 
 
@@ -86,6 +88,10 @@ def run_symbol_backtest(
     req_ma200_up = bool(bt_cfg.get("require_ma200_rising", True))
     ma50_slope_lb = int(bt_cfg.get("ma50_slope_lookback", 10))
     ma200_slope_lb = int(bt_cfg.get("ma200_slope_lookback", 20))
+    req_near_52w_h = bool(bt_cfg.get("require_near_52w_high", True))
+    max_below_52w_h = float(bt_cfg.get("max_pct_below_52w_high", 25.0)) / 100.0
+    req_above_52w_l = bool(bt_cfg.get("require_above_52w_low", False))
+    min_above_52w_l = float(bt_cfg.get("min_pct_above_52w_low", 25.0)) / 100.0
 
     ma_short = int(sc_cfg.get("ma_short", 50))
     ma_mid = int(sc_cfg.get("ma_mid", 150))
@@ -188,6 +194,10 @@ def run_symbol_backtest(
                 aligned = pd.notna(prev["ma50_prev"]) and float(prev["ma50"]) > float(prev["ma50_prev"])
             if aligned and req_ma200_up:
                 aligned = pd.notna(prev["ma200_prev"]) and float(prev["ma200"]) > float(prev["ma200_prev"])
+            if aligned and req_near_52w_h and pd.notna(prev["high_52w"]) and float(prev["high_52w"]) > 0:
+                aligned = float(prev["close"]) >= float(prev["high_52w"]) * (1.0 - max_below_52w_h)
+            if aligned and req_above_52w_l and pd.notna(prev["low_52w"]) and float(prev["low_52w"]) > 0:
+                aligned = float(prev["close"]) >= float(prev["low_52w"]) * (1.0 + min_above_52w_l)
 
             if aligned:
                 entry_price = float(row["open"]) * (1.0 + slippage)
