@@ -103,12 +103,19 @@ class DataRepository(private val context: Context) {
       "https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/reports/dashboard_data_latest.json"
 
     fun normalizeGitHubUrl(url: String): String {
-      if (url.contains("github.com/") && url.contains("/blob/")) {
-        return url
-          .replace("https://github.com/", "https://raw.githubusercontent.com/")
-          .replace("/blob/", "/")
+      var u = url.trim()
+      if (u.isEmpty() || u.contains("<YOUR_")) return u
+      if (!u.startsWith("https://") && !u.startsWith("http://")) {
+        u = "https://$u"
+      } else if (u.startsWith("http://")) {
+        u = "https://" + u.removePrefix("http://")
       }
-      return url
+      if (u.startsWith("https://github.com/")) {
+        u = u.replaceFirst("https://github.com/", "https://raw.githubusercontent.com/")
+          .replace("/blob/", "/")
+          .replace("/raw/", "/")
+      }
+      return u
     }
 
     fun parseDashboardSummary(
