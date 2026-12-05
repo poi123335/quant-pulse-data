@@ -1,0 +1,71 @@
+symbol,market,name,sector,futu_code,yfinance_ticker,enabled
+AAPL,US,Apple Inc,Technology,US.AAPL,AAPL,true
+MSFT,US,Microsoft Corp,Technology,US.MSFT,MSFT,true
+NVDA,US,NVIDIA Corp,Semiconductors,US.NVDA,NVDA,true
+AMZN,US,Amazon.com Inc,Consumer Discretionary,US.AMZN,AMZN,true
+GOOGL,US,Alphabet Inc,Communication Services,US.GOOGL,GOOGL,true
+META,US,Meta Platforms,Communication Services,US.META,META,true
+TSLA,US,Tesla Inc,Consumer Discretionary,US.TSLA,TSLA,true
+AVGO,US,Broadcom Inc,Semiconductors,US.AVGO,AVGO,true
+TSM,US,TSMC,Semiconductors,US.TSM,TSM,true
+ORCL,US,Oracle Corp,Technology,US.ORCL,ORCL,true
+NFLX,US,Netflix Inc,Communication Services,US.NFLX,NFLX,true
+AMD,US,Advanced Micro Devices,Semiconductors,US.AMD,AMD,true
+PLTR,US,Palantir Technologies,Technology,US.PLTR,PLTR,true
+CRM,US,Salesforce Inc,Technology,US.CRM,CRM,true
+NOW,US,ServiceNow Inc,Technology,US.NOW,NOW,true
+ASML,US,ASML Holding,Semiconductors,US.ASML,ASML,true
+PANW,US,Palo Alto Networks,Technology,US.PANW,PANW,true
+BRK-B,US,Berkshire Hathaway,Financials,US.BRK.B,BRK-B,true
+JPM,US,JPMorgan Chase,Financials,US.JPM,JPM,true
+V,US,Visa Inc,Financials,US.V,V,true
+MA,US,Mastercard Inc,Financials,US.MA,MA,true
+GS,US,Goldman Sachs,Financials,US.GS,GS,true
+BLK,US,BlackRock Inc,Financials,US.BLK,BLK,true
+LLY,US,Eli Lilly & Co,Healthcare,US.LLY,LLY,true
+UNH,US,UnitedHealth Group,Healthcare,US.UNH,UNH,true
+JNJ,US,Johnson & Johnson,Healthcare,US.JNJ,JNJ,true
+ABBV,US,AbbVie Inc,Healthcare,US.ABBV,ABBV,true
+ISRG,US,Intuitive Surgical,Healthcare,US.ISRG,ISRG,true
+WMT,US,Walmart Inc,Consumer Staples,US.WMT,WMT,true
+COST,US,Costco Wholesale,Consumer Staples,US.COST,COST,true
+HD,US,Home Depot Inc,Consumer Discretionary,US.HD,HD,true
+PG,US,Procter & Gamble,Consumer Staples,US.PG,PG,true
+KO,US,Coca-Cola Co,Consumer Staples,US.KO,KO,true
+XOM,US,Exxon Mobil,Energy,US.XOM,XOM,true
+GE,US,GE Aerospace,Industrials,US.GE,GE,true
+0700.HK,HK,Tencent Holdings,Internet,HK.00700,0700.HK,true
+9988.HK,HK,Alibaba Group,E-Commerce,HK.09988,9988.HK,true
+3690.HK,HK,Meituan,Internet,HK.03690,3690.HK,true
+1810.HK,HK,Xiaomi Corp,Technology,HK.01810,1810.HK,true
+1211.HK,HK,BYD Company,Consumer Discretionary,HK.01211,1211.HK,true
+9999.HK,HK,NetEase Inc,Internet,HK.09999,9999.HK,true
+9618.HK,HK,JD.com Inc,E-Commerce,HK.09618,9618.HK,true
+9888.HK,HK,Baidu Inc,Internet,HK.09888,9888.HK,true
+0005.HK,HK,HSBC Holdings,Financials,HK.00005,0005.HK,true
+1299.HK,HK,AIA Group,Financials,HK.01299,1299.HK,true
+0388.HK,HK,HKEX,Financials,HK.00388,0388.HK,true
+0941.HK,HK,China Mobile,Telecom,HK.00941,0941.HK,true
+0883.HK,HK,CNOOC Ltd,Energy,HK.00883,0883.HK,true
+0939.HK,HK,CCB,Financials,HK.00939,0939.HK,true
+2318.HK,HK,Ping An Insurance,Financials,HK.02318,2318.HK,true
+INTC,US,Intel Corp,Semiconductors,US.INTC,INTC,true
+UBER,US,Uber Technologies,Technology,US.UBER,UBER,true
+RKLB,US,Rocket Lab USA,Industrials,US.RKLB,RKLB,true
+HPE,US,Hewlett Packard Ent,Technology,US.HPE,HPE,true
+ON,US,ON Semiconductor,Semiconductors,US.ON,ON,true
+PYPL,US,PayPal Holdings,Financials,US.PYPL,PYPL,true
+BAC,US,Bank of America,Financials,US.BAC,BAC,true
+WFC,US,Wells Fargo & Co,Financials,US.WFC,WFC,true
+SCHW,US,Charles Schwab,Financials,US.SCHW,SCHW,true
+HOOD,US,Robinhood Markets,Financials,US.HOOD,HOOD,true
+SOFI,US,SoFi Technologies,Financials,US.SOFI,SOFI,true
+NU,US,Nu Holdings Ltd,Financials,US.NU,NU,true
+PFE,US,Pfizer Inc,Healthcare,US.PFE,PFE,true
+CVS,US,CVS Health Corp,Healthcare,US.CVS,CVS,true
+BMY,US,Bristol-Myers Squibb,Healthcare,US.BMY,BMY,true
+NKE,US,Nike Inc,Consumer Discretionary,US.NKE,NKE,true
+OXY,US,Occidental Petroleum,Energy,US.OXY,OXY,true
+FCX,US,Freeport-McMoRan,Materials,US.FCX,FCX,true
+NEE,US,NextEra Energy,Utilities,US.NEE,NEE,true
+T,US,AT&T Inc,Telecom,US.T,T,true

@@ -1,0 +1,150 @@
+[
+  {
+    "symbol": "JNJ",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-01-20",
+    "ex_dividend_date": "2026-11-24",
+    "dividend_amount": "$1.34/季 (12-08 派息)",
+    "major_news": [
+      "3 日後（2026-12-08）舉行大型 Enterprise Business Review，闡述 MedTech 及創新藥管線長期增長路徑",
+      "Q4 現金股息 $1.34/股將於 2026-12-08 派發，下季業績預計 2027-01-20（無迫近業績跳空風險）"
+    ],
+    "risk_flags": [
+      "business_review_event_in_3d"
+    ],
+    "summary": "全場達標股 2 年夏普冠軍（0.60，獲利因子 2.09，最大回撤 -12.74%），週五收 $268.29（距 MA50 +0.64%）。焦點留意下週二（12-08）企業業務回顧會。",
+    "sources": [
+      "BusinessWire",
+      "MarketBeat"
+    ]
+  },
+  {
+    "symbol": "0939.HK",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-03-28",
+    "ex_dividend_date": "2026-12-03",
+    "dividend_amount": "中期息 RMB 0.201/股 (~HK$0.234，股息率 ~4.5%)",
+    "major_news": [
+      "12-03 除淨後表現強勁，週五（12-04）填權升至 HK$10.04（距 MA50 +1.49%），續為港股 15 隻藍籌中唯一達標股",
+      "2 年策略回測共 21 筆交易、獲利因子 1.61、夏普 0.42，中期息 2027-01-26 派發"
+    ],
+    "risk_flags": [
+      "post_ex_div_momentum"
+    ],
+    "summary": "港股唯一達標藍籌！除淨後迅速走強並企穩 10 元關口上方，高息防守疊加均線多頭排列。",
+    "sources": [
+      "FutuNN",
+      "StockAnalysis"
+    ]
+  },
+  {
+    "symbol": "PFE",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-02-02",
+    "ex_dividend_date": "2026-11-06",
+    "dividend_amount": "高股息防守醫療股",
+    "major_news": [
+      "週五（12-04）收 $28.86（距 MA50 +0.65%），正式由準達標晉升為達標股（Close > MA50 > MA150 > MA200）",
+      "2 年回測最大回撤僅 -9.85%，屬於低波幅、低入場門檻（<$30）穩健 Wheel 收息標的"
+    ],
+    "risk_flags": [
+      "new_breakout_pass_dec5"
+    ],
+    "summary": "本輪最新晉升達標嘅 USD 30 以下美股！技術面剛站上 50 天線且無迫近業績風險，適合小資金 Cash-Secured Put 收金兼享高股息。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "BMY",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-02-04",
+    "ex_dividend_date": "2027-01-02",
+    "dividend_amount": "醫療高息藍籌",
+    "major_news": [
+      "週五續強升至 $64.88（兩日累升 +3.8%，距 MA50 +5.88%），續留 $100 以下美股達標榜",
+      "期權隱含波幅相對歷史波幅具正溢價，賣出價外 Put 收金性價比高"
+    ],
+    "risk_flags": [
+      "extended_above_ma50_5.9pct"
+    ],
+    "summary": "達標醫療股動能持續轉強，適合透過 Cash-Secured Put 於支撐位收取期權金。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "MA",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-01-28",
+    "ex_dividend_date": "2027-01-08",
+    "dividend_amount": "$1.00/季 (剛上調 15%)",
+    "major_news": [
+      "12-01 宣布季度股息上調 15% 至 $1.00/股（除淨日 2027-01-08）及全新 160 億美元股份回購計劃",
+      "週五收 $668.06，續守 MA50 上方 +7.09%"
+    ],
+    "risk_flags": [
+      "extended_above_ma50_7.1pct"
+    ],
+    "summary": "高質素支付龍頭疊加新回購與加息催化，回調 MA50 附近仍具配置價值。",
+    "sources": [
+      "Mastercard IR"
+    ]
+  },
+  {
+    "symbol": "V",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-01-28",
+    "ex_dividend_date": "2026-11-10",
+    "dividend_amount": "$0.78/季 (剛上調 16%)",
+    "major_news": [
+      "連續第 18 年增加派息（上調 16% 至 $0.78/股），週五收 $430.97 穩守均線多頭排列"
+    ],
+    "risk_flags": [
+      "extended_above_ma50_6.6pct"
+    ],
+    "summary": "2 年回測維持正獲利因子（1.10），無迫近業績跳空風險。",
+    "sources": [
+      "TradingView"
+    ]
+  },
+  {
+    "symbol": "AAPL",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2027-01-28",
+    "ex_dividend_date": "2026-11-12",
+    "dividend_amount": "$1.08/年 (0.31%)",
+    "major_news": [
+      "週五回落至 $345.87，緊貼 MA50 支撐（僅 +0.39%），下週須密切觀察能否守住 50 天線",
+      "市場續關注擴大起訴 OpenAI 訴訟進展及 iPhone Duo 初期銷情"
+    ],
+    "risk_flags": [
+      "testing_ma50_support",
+      "litigation_risk"
+    ],
+    "summary": "短線緊貼 50 天線關鍵防線（+0.39%），若下週跌穿將失去達標資格。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "AVGO",
+    "scan_date": "2026-12-05",
+    "earnings_date": "2026-12-09",
+    "ex_dividend_date": "2026-09-21",
+    "dividend_amount": "$2.60/年 (0.76%)",
+    "major_news": [
+      "倒數 4 日！將於 2026-12-09（下週三）盤後公布 Q4 & FY2026 業績，聚焦 AI 營收指引與股息更新",
+      "業績前波動風險極高，嚴格迴避左側追入或賣空短倉期權"
+    ],
+    "risk_flags": [
+      "earnings_in_4_days",
+      "high_event_volatility"
+    ],
+    "summary": "下週三盤後放榜（僅餘 4 日），屬本週最重要半導體業績催化劑，業績前保持觀望。",
+    "sources": [
+      "Yahoo Finance",
+      "TIKR"
+    ]
+  }
+]

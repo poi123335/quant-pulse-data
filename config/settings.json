@@ -1,0 +1,58 @@
+{
+  "project_name": "Institutional Quant Research Pipeline",
+  "timezone": "Asia/Hong_Kong",
+  "paths": {
+    "db_path": "data/quant_data.db",
+    "csv_dir": "data/csv",
+    "screening_dir": "data/screening",
+    "catalysts_dir": "data/catalysts",
+    "backtest_dir": "data/backtest",
+    "reports_dir": "reports",
+    "watchlist_csv": "config/watchlist.csv"
+  },
+  "data_collection": {
+    "history_days": 1100,
+    "yfinance": {
+      "enabled": true,
+      "auto_adjust": true,
+      "hk_fallback_when_futu_unavailable": true,
+      "fundamental_workers": 6
+    },
+    "futu_openapi": {
+      "enabled": true,
+      "host": "127.0.0.1",
+      "port": 11111,
+      "orderbook_levels": 10,
+      "kline_max_count": 1000
+    }
+  },
+  "screening": {
+    "market_cap_min": 1000000000,
+    "market_cap_max": 10000000000000,
+    "market_cap_unit_note": "10億 (1e9) to 100,000億 (1e13) in local listing currency (USD/HKD)",
+    "ma_short": 50,
+    "ma_mid": 150,
+    "ma_long": 200,
+    "require_close_gt_ma50": true,
+    "require_ma50_gt_ma150": true,
+    "require_ma150_gt_ma200": true,
+    "require_ma200_uptrend": false,
+    "liquidity_filter": {
+      "avg_turnover_window_days": 20,
+      "min_avg_daily_turnover_usd": 20000000,
+      "min_avg_daily_turnover_hkd": 50000000
+    }
+  },
+  "backtest": {
+    "lookback_trading_days": 504,
+    "initial_capital": 100000.0,
+    "commission_rate": 0.001,
+    "slippage_rate": 0.0005,
+    "risk_free_rate_annual": 0.04,
+    "atr_period": 14,
+    "stop_loss_atr_multiplier": 2.0,
+    "take_profit_rr_ratio": 2.5,
+    "exit_below_ma": 50,
+    "max_holding_days": 90
+  }
+}

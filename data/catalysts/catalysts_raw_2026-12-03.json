@@ -1,0 +1,69 @@
+{
+  "catalysts": [
+    {
+      "dividend_amount": "$1.08 (forward annual; 0.31% yield)",
+      "earnings_date": "2027-01-28",
+      "ex_dividend_date": "2026-11-12",
+      "major_news": [
+        "Apple alleges OpenAI stole at least 481 trade secrets in an expanded federal lawsuit targeting former Apple hardware executives (MT Newswires, 2026-12-03)",
+        "Apple's iPhone Duo closes in on Samsung's Fold8 in early sales (Investing.com, 2026-12-03)",
+        "HSBC India launches Apple Pay for credit card customers; Apple also highlighted for backing quantum-safe encryption (2026-12-03)"
+      ],
+      "risk_flags": [
+        "litigation_risk",
+        "competitive_ai_hardware_risk"
+      ],
+      "sources": [
+        "https://finance.yahoo.com/quote/AAPL/",
+        "https://finance.yahoo.com/quote/AAPL/key-statistics/",
+        "https://finance.yahoo.com/quote/AAPL/news/"
+      ],
+      "summary": "下次財報日為 2027-01-28，短期內無財報催化劑。最近一次除息日為 2026-11-12（下一次尚未公告），預期年股息 $1.08（殖利率 0.31%）。近期焦點為蘋果擴大對 OpenAI 提起商業機密訴訟（指控竊取至少 481 項機密並面臨反訴），市場同時關注 iPhone Duo 初期銷售追近三星 Fold8，以及 HSBC 印度導入 Apple Pay 帶動服務生態擴張。",
+      "symbol": "AAPL"
+    },
+    {
+      "dividend_amount": "$3.92 (forward annual; 0.82% yield)",
+      "earnings_date": "2027-01-27",
+      "ex_dividend_date": "2026-11-19",
+      "major_news": [
+        "Snowflake expands strategic partnership with Microsoft via a multi-billion-dollar, multi-year Azure commitment integrating Cortex AI with Microsoft Foundry and Copilot (Yahoo Finance, 2026-12-03)",
+        "Microsoft executives defend surging AI CapEx (~$170B-$175B annualized pace in 2026), stating demand remains strong and data center capacity is the primary bottleneck (2026-12-03)",
+        "Microsoft rolls out a voluntary buyout program covering ~60,000 eligible employees ahead of Dec 31 departures to reallocate capital toward AI workloads"
+      ],
+      "risk_flags": [
+        "ai_capex_scrutiny",
+        "workforce_restructuring"
+      ],
+      "sources": [
+        "https://finance.yahoo.com/quote/MSFT/",
+        "https://finance.yahoo.com/quote/MSFT/key-statistics/",
+        "https://finance.yahoo.com/quote/MSFT/news/"
+      ],
+      "summary": "下次財報日為 2027-01-27。最近一次除息日為 2026-11-19（派息日 2026-12-10，下一次除息尚未公告），預期年股息 $3.92（殖利率 0.82%）。重大新聞包括 Snowflake 宣布擴大與微軟 Azure 的數十億美元多年期合作並深度整合 AI 平台，以及管理層為龐大 AI 資本支出辯護並推動約 6 萬人規模的自願離職方案以集中資源投資 AI 基建。",
+      "symbol": "MSFT"
+    },
+    {
+      "dividend_amount": "$2.60 (forward annual; 0.76% yield)",
+      "earnings_date": "2026-12-09",
+      "ex_dividend_date": "2026-09-21",
+      "major_news": [
+        "Broadcom scheduled to report Q4 & FY2026 earnings on Dec 9, 2026 after market close, with heightened market focus on AI revenue guidance and potential dividend update",
+        "Analyst commentary (Stacy Rasgon via TIKR) flags potential customer concentration risk, projecting ~75% of Broadcom's AI revenue could be tied to frontier labs such as Anthropic by 2028 (2026-12-03)",
+        "Semiconductor stocks trade lower ahead of Nvidia CEO Jensen Huang's Senate/Congress testimony as commentary debates Broadcom earnings implications for the AI chip sector (Yahoo Finance / Trefis, 2026-12-03)"
+      ],
+      "risk_flags": [
+        "earnings_within_14d",
+        "guidance_watch",
+        "customer_concentration_risk",
+        "sector_policy_watch"
+      ],
+      "sources": [
+        "https://finance.yahoo.com/quote/AVGO/",
+        "https://finance.yahoo.com/quote/AVGO/key-statistics/",
+        "https://finance.yahoo.com/quote/AVGO/news/"
+      ],
+      "summary": "將於 2026-12-09 盤後公布財報（距離今日僅 6 天），屬短期高度關注標的，市場聚焦 AI 營收指引與是否隨財報調升年度股息。Yahoo Finance 顯示最近一次除息日為 2026-09-21，預期年股息 $2.60（殖利率 0.76%），下一季除息日尚未正式公告（依往例多於財報後落在 12 月中下旬）。近期消息重點為分析師警示 2028 年 AI 營收高度集中於 Anthropic 等前沿實驗室的風險，以及黃仁勳國會聽證前晶片類股走弱。",
+      "symbol": "AVGO"
+    }
+  ]
+}
