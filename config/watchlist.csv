@@ -34,21 +34,6 @@ PG,US,Procter & Gamble,Consumer Staples,US.PG,PG,true
 KO,US,Coca-Cola Co,Consumer Staples,US.KO,KO,true
 XOM,US,Exxon Mobil,Energy,US.XOM,XOM,true
 GE,US,GE Aerospace,Industrials,US.GE,GE,true
-0700.HK,HK,Tencent Holdings,Internet,HK.00700,0700.HK,true
-9988.HK,HK,Alibaba Group,E-Commerce,HK.09988,9988.HK,true
-3690.HK,HK,Meituan,Internet,HK.03690,3690.HK,true
-1810.HK,HK,Xiaomi Corp,Technology,HK.01810,1810.HK,true
-1211.HK,HK,BYD Company,Consumer Discretionary,HK.01211,1211.HK,true
-9999.HK,HK,NetEase Inc,Internet,HK.09999,9999.HK,true
-9618.HK,HK,JD.com Inc,E-Commerce,HK.09618,9618.HK,true
-9888.HK,HK,Baidu Inc,Internet,HK.09888,9888.HK,true
-0005.HK,HK,HSBC Holdings,Financials,HK.00005,0005.HK,true
-1299.HK,HK,AIA Group,Financials,HK.01299,1299.HK,true
-0388.HK,HK,HKEX,Financials,HK.00388,0388.HK,true
-0941.HK,HK,China Mobile,Telecom,HK.00941,0941.HK,true
-0883.HK,HK,CNOOC Ltd,Energy,HK.00883,0883.HK,true
-0939.HK,HK,CCB,Financials,HK.00939,0939.HK,true
-2318.HK,HK,Ping An Insurance,Financials,HK.02318,2318.HK,true
 INTC,US,Intel Corp,Semiconductors,US.INTC,INTC,true
 UBER,US,Uber Technologies,Technology,US.UBER,UBER,true
 RKLB,US,Rocket Lab USA,Industrials,US.RKLB,RKLB,true
@@ -69,3 +54,18 @@ OXY,US,Occidental Petroleum,Energy,US.OXY,OXY,true
 FCX,US,Freeport-McMoRan,Materials,US.FCX,FCX,true
 NEE,US,NextEra Energy,Utilities,US.NEE,NEE,true
 T,US,AT&T Inc,Telecom,US.T,T,true
+MU,US,Micron Technology,Semiconductors,US.MU,MU,true
+CSCO,US,Cisco Systems,Technology,US.CSCO,CSCO,true
+CRWD,US,CrowdStrike Holdings,Technology,US.CRWD,CRWD,true
+MRK,US,Merck & Co Inc,Healthcare,US.MRK,MRK,true
+CAT,US,Caterpillar Inc,Industrials,US.CAT,CAT,true
+0700.HK,HK,Tencent Holdings,Internet,HK.00700,0700.HK,true
+9988.HK,HK,Alibaba Group,E-Commerce,HK.09988,9988.HK,true
+1810.HK,HK,Xiaomi Corp,Technology,HK.01810,1810.HK,true
+1211.HK,HK,BYD Company,Consumer Discretionary,HK.01211,1211.HK,true
+0005.HK,HK,HSBC Holdings,Financials,HK.00005,0005.HK,true
+0388.HK,HK,HKEX,Financials,HK.00388,0388.HK,true
+0941.HK,HK,China Mobile,Telecom,HK.00941,0941.HK,true
+0883.HK,HK,CNOOC Ltd,Energy,HK.00883,0883.HK,true
+0939.HK,HK,CCB,Financials,HK.00939,0939.HK,true
+2318.HK,HK,Ping An Insurance,Financials,HK.02318,2318.HK,true
