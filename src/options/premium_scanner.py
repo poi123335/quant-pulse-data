@@ -26,6 +26,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config_loader import load_settings, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, retry_call, safe_read_csv, safe_read_json
+
+LOG = get_logger("options.scanner")
 
 
 def _norm_cdf(x: float) -> float:
@@ -242,14 +245,26 @@ def scan_symbol_options(
     div_yield = funda_row.get("dividend_yield")
 
     tk = yf.Ticker(symbol)
-    exps = tk.options or ()
+    exps = retry_call(
+        lambda: tuple(tk.options or ()),
+        max_attempts=3,
+        base_delay=1.2,
+        label=f"options.expirations:{symbol}",
+        logger=LOG,
+    )
     picked = _pick_expiry(exps, today)
     if not picked:
         return {"symbol": symbol, "status": "no_options"}
     expiry, dte = picked
     t_years = max(dte, 1) / 365.0
 
-    chain = tk.option_chain(expiry)
+    chain = retry_call(
+        lambda: tk.option_chain(expiry),
+        max_attempts=3,
+        base_delay=1.2,
+        label=f"options.chain:{symbol}:{expiry}",
+        logger=LOG,
+    )
     hv_fallback = max(0.18, hv_stats["hv60"] / 100.0)
 
     # Pick key legs: ~23Δ short put, symmetric protective long put, ~22Δ short call, symmetric protective long call
@@ -464,10 +479,14 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
         csv_dir=resolve_path(settings, "csv_dir"),
     )
 
-    sc_df = pd.read_csv(resolve_path(settings, "screening_dir") / f"screening_full_{date_str}.csv").set_index("symbol")
-    bt_raw = json.loads((resolve_path(settings, "backtest_dir") / f"backtest_{date_str}.json").read_text(encoding="utf-8"))["results"]
+    sc_df = safe_read_csv(resolve_path(settings, "screening_dir") / f"screening_full_{date_str}.csv")
+    if sc_df.empty:
+        raise FileNotFoundError(f"Screening output missing or empty for {date_str}")
+    sc_df = sc_df.set_index("symbol")
+    bt_raw = safe_read_json(resolve_path(settings, "backtest_dir") / f"backtest_{date_str}.json", default={}).get("results", [])
     bt_map = {r["symbol"]: r for r in bt_raw}
-    fu_df = pd.read_csv(resolve_path(settings, "csv_dir") / "fundamentals_latest.csv").set_index("symbol")
+    fu_df = safe_read_csv(resolve_path(settings, "csv_dir") / "fundamentals_latest.csv")
+    fu_df = fu_df.set_index("symbol") if not fu_df.empty else pd.DataFrame()
 
     hv_map = {sym: compute_hv_stats(storage.get_ohlcv(sym)) for sym in symbols}
 
@@ -513,7 +532,7 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
     out_csv = out_dir / f"options_income_{date_str}.csv"
 
     payload = {"run_date": date_str, "count": len(results), "errors": errors, "results": results}
-    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(out_json, payload)
 
     flat = [
         {
@@ -540,7 +559,7 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
         }
         for r in results
     ]
-    pd.DataFrame(flat).to_csv(out_csv, index=False, encoding="utf-8-sig")
+    atomic_write_csv(pd.DataFrame(flat), out_csv, index=False, encoding="utf-8-sig")
     return payload
 
 

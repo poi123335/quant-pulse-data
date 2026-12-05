@@ -7,6 +7,10 @@ from typing import Any
 
 import pandas as pd
 
+from src.utils.resilience import get_logger, retry_call
+
+LOG = get_logger("collectors.futu")
+
 
 def _safe_float(val: Any) -> float | None:
     if val is None:
@@ -63,8 +67,12 @@ class FutuHKCollector:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         if self._ctx is not None:
-            self._ctx.close()
-            self._ctx = None
+            try:
+                self._ctx.close()
+            except Exception as exc:
+                LOG.warning("Error while closing Futu OpenQuoteContext: %s", exc)
+            finally:
+                self._ctx = None
 
     def fetch_ohlcv(self, futu_code: str, history_days: int = 400, max_count: int = 400) -> pd.DataFrame:
         ft = self._import_futu()
@@ -77,17 +85,23 @@ class FutuHKCollector:
         frames: list[pd.DataFrame] = []
         page_req_key = None
         while True:
-            ret, data, page_req_key = self._ctx.request_history_kline(
-                code=futu_code,
-                start=start,
-                end=end,
-                ktype=ft.KLType.K_DAY,
-                autype=ft.AuType.QFQ,
-                max_count=max_count,
-                page_req_key=page_req_key,
+            def _fetch_page():
+                ret, data, next_key = self._ctx.request_history_kline(
+                    code=futu_code,
+                    start=start,
+                    end=end,
+                    ktype=ft.KLType.K_DAY,
+                    autype=ft.AuType.QFQ,
+                    max_count=max_count,
+                    page_req_key=page_req_key,
+                )
+                if ret != ft.RET_OK:
+                    raise RuntimeError(f"Futu request_history_kline failed for {futu_code}: {data}")
+                return data, next_key
+
+            data, page_req_key = retry_call(
+                _fetch_page, max_attempts=3, base_delay=1.0, label=f"futu.kline:{futu_code}", logger=LOG
             )
-            if ret != ft.RET_OK:
-                raise RuntimeError(f"Futu request_history_kline failed for {futu_code}: {data}")
             if data is not None and not data.empty:
                 frames.append(data)
             if page_req_key is None:
@@ -117,9 +131,13 @@ class FutuHKCollector:
         if self._ctx is None:
             raise RuntimeError("FutuHKCollector must be used inside a `with` context manager.")
 
-        ret, snap = self._ctx.get_market_snapshot([futu_code])
-        if ret != ft.RET_OK or snap.empty:
-            raise RuntimeError(f"Futu get_market_snapshot failed for {futu_code}: {snap}")
+        def _do_snap():
+            ret, snap_df = self._ctx.get_market_snapshot([futu_code])
+            if ret != ft.RET_OK or snap_df.empty:
+                raise RuntimeError(f"Futu get_market_snapshot failed for {futu_code}: {snap_df}")
+            return snap_df
+
+        snap = retry_call(_do_snap, max_attempts=3, base_delay=1.0, label=f"futu.snapshot:{futu_code}", logger=LOG)
 
         row = snap.iloc[0].to_dict()
         return {
@@ -158,13 +176,16 @@ class FutuHKCollector:
         if self._ctx is None:
             raise RuntimeError("FutuHKCollector must be used inside a `with` context manager.")
 
-        sub_ret, sub_err = self._ctx.subscribe([futu_code], [ft.SubType.ORDER_BOOK], subscribe_push=False)
-        if sub_ret != ft.RET_OK:
-            raise RuntimeError(f"Futu orderbook subscribe failed for {futu_code}: {sub_err}")
+        def _do_ob():
+            sub_ret, sub_err = self._ctx.subscribe([futu_code], [ft.SubType.ORDER_BOOK], subscribe_push=False)
+            if sub_ret != ft.RET_OK:
+                raise RuntimeError(f"Futu orderbook subscribe failed for {futu_code}: {sub_err}")
+            ret, ob_res = self._ctx.get_order_book(futu_code, num=self.orderbook_levels)
+            if ret != ft.RET_OK:
+                raise RuntimeError(f"Futu get_order_book failed for {futu_code}: {ob_res}")
+            return ob_res
 
-        ret, ob = self._ctx.get_order_book(futu_code, num=self.orderbook_levels)
-        if ret != ft.RET_OK:
-            raise RuntimeError(f"Futu get_order_book failed for {futu_code}: {ob}")
+        ob = retry_call(_do_ob, max_attempts=3, base_delay=1.0, label=f"futu.orderbook:{futu_code}", logger=LOG)
 
         bids = [
             {"price": float(item[0]), "volume": float(item[1]), "orders": int(item[2])}

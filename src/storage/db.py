@@ -9,6 +9,10 @@ from typing import Any, Iterable
 
 import pandas as pd
 
+from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, retry_call
+
+LOG = get_logger("storage.db")
+
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS ohlcv_daily (
@@ -141,13 +145,30 @@ class QuantStorage:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=15000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
+    def _run_write(self, op_name: str, fn) -> Any:
+        return retry_call(
+            fn,
+            max_attempts=4,
+            base_delay=0.25,
+            max_delay=2.0,
+            retry_exceptions=(sqlite3.OperationalError,),
+            label=f"sqlite:{op_name}",
+            logger=LOG,
+        )
+
     def _init_db(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+        def _exec() -> None:
+            with self._connect() as conn:
+                conn.executescript(SCHEMA_SQL)
+
+        self._run_write("init_db", _exec)
 
     def upsert_ohlcv(
         self,
@@ -208,13 +229,16 @@ class QuantStorage:
             source=excluded.source,
             updated_at=excluded.updated_at
         """
-        with self._connect() as conn:
-            conn.executemany(sql, records)
+        def _exec() -> None:
+            with self._connect() as conn:
+                conn.executemany(sql, records)
+
+        self._run_write(f"upsert_ohlcv:{symbol}", _exec)
 
         if export_csv:
             full_df = self.get_ohlcv(symbol)
             safe_sym = symbol.replace("/", "_").replace(":", "_")
-            full_df.to_csv(self.csv_dir / "ohlcv" / f"{safe_sym}.csv", index=False)
+            atomic_write_csv(full_df, self.csv_dir / "ohlcv" / f"{safe_sym}.csv", index=False, encoding="utf-8")
 
         return len(records)
 
@@ -270,8 +294,11 @@ class QuantStorage:
             json.dumps(record.get("raw", {}), ensure_ascii=False, default=str),
             now,
         )
-        with self._connect() as conn:
-            conn.execute(sql, params)
+        def _exec() -> None:
+            with self._connect() as conn:
+                conn.execute(sql, params)
+
+        self._run_write(f"upsert_fundamentals:{record['symbol']}", _exec)
 
         if export_csv:
             self.export_latest_fundamentals_csv()
@@ -293,7 +320,7 @@ class QuantStorage:
         if "raw_json" in df.columns:
             df = df.drop(columns=["raw_json"])
         out_path = self.csv_dir / "fundamentals_latest.csv"
-        df.to_csv(out_path, index=False)
+        atomic_write_csv(df, out_path, index=False, encoding="utf-8")
         return out_path
 
     def insert_orderbook(self, snapshot: dict[str, Any], export_csv: bool = True) -> None:
@@ -338,25 +365,21 @@ class QuantStorage:
         if export_csv:
             safe_sym = snapshot["symbol"].replace("/", "_").replace(":", "_")
             out_path = self.csv_dir / "orderbook" / f"{safe_sym}_latest.json"
-            out_path.write_text(
-                json.dumps(
-                    {
-                        "symbol": snapshot["symbol"],
-                        "market": snapshot.get("market", "HK"),
-                        "captured_at": captured_at,
-                        "best_bid": best_bid,
-                        "best_ask": best_ask,
-                        "spread_bps": spread_bps,
-                        "bid_volume_top10": bid_vol,
-                        "ask_volume_top10": ask_vol,
-                        "imbalance_ratio": imbalance,
-                        "bids": bids,
-                        "asks": asks,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
+            atomic_write_json(
+                out_path,
+                {
+                    "symbol": snapshot["symbol"],
+                    "market": snapshot.get("market", "HK"),
+                    "captured_at": captured_at,
+                    "best_bid": best_bid,
+                    "best_ask": best_ask,
+                    "spread_bps": spread_bps,
+                    "bid_volume_top10": bid_vol,
+                    "ask_volume_top10": ask_vol,
+                    "imbalance_ratio": imbalance,
+                    "bids": bids,
+                    "asks": asks,
+                },
             )
 
     def upsert_catalyst(self, item: dict[str, Any]) -> None:

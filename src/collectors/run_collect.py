@@ -15,6 +15,9 @@ from src.collectors.hk_futu import FutuHKCollector, to_futu_code
 from src.collectors.us_yfinance import YFinanceCollector
 from src.config_loader import load_settings, load_watchlist, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import get_logger
+
+LOG = get_logger("collectors.runner")
 
 
 def _collect_via_yfinance_batch(
@@ -42,14 +45,22 @@ def _collect_via_yfinance_batch(
             except Exception as exc:
                 summary["errors"].append({"symbol": symbol, "market": market, "error": str(exc)})
                 continue
-        bars = storage.upsert_ohlcv(symbol, market, df, source=source_label)
-        if symbol in funda_map:
-            funda = funda_map[symbol]
-            funda["source"] = source_label
-            storage.upsert_fundamentals(funda, export_csv=False)
-        summary["collected"].append({"symbol": symbol, "market": market, "bars": bars, "source": source_label})
+        try:
+            bars = storage.upsert_ohlcv(symbol, market, df, source=source_label)
+            if symbol in funda_map:
+                funda = funda_map[symbol]
+                funda["source"] = source_label
+                storage.upsert_fundamentals(funda, export_csv=False)
+            summary["collected"].append({"symbol": symbol, "market": market, "bars": bars, "source": source_label})
+        except Exception as exc:
+            LOG.error("Storage persistence failed for %s: %s", symbol, exc)
+            summary["errors"].append({"symbol": symbol, "market": market, "error": f"storage_error: {exc}"})
 
-    storage.export_latest_fundamentals_csv()
+    try:
+        storage.export_latest_fundamentals_csv()
+    except Exception as exc:
+        LOG.error("Failed exporting latest fundamentals CSV: %s", exc)
+        summary["errors"].append({"symbol": "FUNDAMENTALS_CSV", "market": "ALL", "error": str(exc)})
 
 
 def collect_market_data(

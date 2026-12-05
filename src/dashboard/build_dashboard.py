@@ -19,6 +19,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config_loader import load_settings, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_text, get_logger, safe_read_csv, safe_read_json
+
+LOG = get_logger("dashboard.builder")
 
 
 HTML_TEMPLATE = """<!DOCTYPE html>
@@ -1207,20 +1210,23 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
     backtest_dir = resolve_path(settings, "backtest_dir")
     catalysts_dir = resolve_path(settings, "catalysts_dir")
 
-    wl = pd.read_csv(wl_path).set_index("symbol")
-    sc = pd.read_csv(screening_dir / f"screening_full_{date_str}.csv")
-    fu_path = resolve_path(settings, "csv_dir") / "fundamentals_latest.csv"
-    fu = pd.read_csv(fu_path).set_index("symbol") if fu_path.exists() else pd.DataFrame()
+    wl_df = safe_read_csv(wl_path, logger=LOG)
+    wl = wl_df.set_index("symbol") if not wl_df.empty else pd.DataFrame()
+    sc = safe_read_csv(screening_dir / f"screening_full_{date_str}.csv", logger=LOG)
+    if sc.empty:
+        raise FileNotFoundError(f"Screening CSV missing or empty for {date_str}")
+    fu_df = safe_read_csv(resolve_path(settings, "csv_dir") / "fundamentals_latest.csv", logger=LOG)
+    fu = fu_df.set_index("symbol") if not fu_df.empty else pd.DataFrame()
 
     bt_json = backtest_dir / f"backtest_{date_str}.json"
-    bt_raw = json.loads(bt_json.read_text(encoding="utf-8"))["results"] if bt_json.exists() else []
+    bt_raw = safe_read_json(bt_json, default={}, logger=LOG).get("results", [])
     bt_map = {r["symbol"]: r for r in bt_raw}
 
     cat_json = catalysts_dir / f"catalysts_{date_str}.json"
-    catalysts = json.loads(cat_json.read_text(encoding="utf-8")) if cat_json.exists() else []
+    catalysts = safe_read_json(cat_json, default=[], logger=LOG)
 
     opt_json = Path(settings["_project_root"]) / "data" / "options" / f"options_income_{date_str}.json"
-    options_data = json.loads(opt_json.read_text(encoding="utf-8")).get("results", []) if opt_json.exists() else []
+    options_data = safe_read_json(opt_json, default={}, logger=LOG).get("results", [])
 
     rows = []
     equity = {}
@@ -1335,13 +1341,13 @@ def export_dashboard(settings: dict, run_date: str | None = None) -> Path:
     json_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     bundle_path = reports_dir / f"dashboard_data_{date_str}.json"
-    bundle_path.write_text(json_str, encoding="utf-8")
-    shutil.copyfile(bundle_path, reports_dir / "dashboard_data_latest.json")
+    atomic_write_text(bundle_path, json_str, encoding="utf-8")
+    atomic_write_text(reports_dir / "dashboard_data_latest.json", json_str, encoding="utf-8")
 
     html = HTML_TEMPLATE.replace("__RUN_DATE__", date_str).replace("__DASHBOARD_JSON__", json_str)
     html_path = reports_dir / f"dashboard_{date_str}.html"
-    html_path.write_text(html, encoding="utf-8")
-    shutil.copyfile(html_path, reports_dir / "dashboard_latest.html")
+    atomic_write_text(html_path, html, encoding="utf-8")
+    atomic_write_text(reports_dir / "dashboard_latest.html", html, encoding="utf-8")
     return html_path
 
 

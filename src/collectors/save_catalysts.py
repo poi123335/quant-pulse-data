@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config_loader import load_settings, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_csv, atomic_write_json, safe_read_json
 
 
 def save_catalysts_payload(payload: list[dict], settings: dict, scan_date: str | None = None) -> Path:
@@ -34,7 +35,7 @@ def save_catalysts_payload(payload: list[dict], settings: dict, scan_date: str |
         normalized.append(rec)
 
     json_out = catalysts_dir / f"catalysts_{date_str}.json"
-    json_out.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(json_out, normalized)
 
     flat_rows = [
         {
@@ -48,7 +49,7 @@ def save_catalysts_payload(payload: list[dict], settings: dict, scan_date: str |
         }
         for r in normalized
     ]
-    pd.DataFrame(flat_rows).to_csv(catalysts_dir / f"catalysts_{date_str}.csv", index=False, encoding="utf-8-sig")
+    atomic_write_csv(pd.DataFrame(flat_rows), catalysts_dir / f"catalysts_{date_str}.csv", index=False, encoding="utf-8-sig")
     return json_out
 
 
@@ -60,8 +61,8 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = load_settings(args.config)
-    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    items = raw if isinstance(raw, list) else raw.get("catalysts", [])
+    raw = safe_read_json(args.input, default=[])
+    items = raw if isinstance(raw, list) else (raw.get("catalysts", []) if isinstance(raw, dict) else [])
     out = save_catalysts_payload(items, settings, scan_date=args.date)
     print(f"Saved {len(items)} catalyst records to {out}")
 

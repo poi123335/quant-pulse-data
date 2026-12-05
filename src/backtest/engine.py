@@ -1,7 +1,10 @@
-"""Stage 3 Quantitative Backtest Engine:
-Backtests the Trend Alignment strategy (Close > MA50 > MA150 > MA200) on historical daily OHLCV,
-calculating Win Rate, Maximum Drawdown, Sharpe Ratio, CAGR, Profit Factor, and ATR-based
-Entry / Target / Stop-Loss trade plan levels.
+"""Stage 3 Quantitative Backtest Engine (v2):
+Institutional Trend-Following Backtester with:
+- Trend Alignment (Close > MA50 > MA150 > MA200)
+- Rising MA Slope Confirmation (MA50 10d rising & MA200 20d rising) to filter topping distributions
+- Buffered MA50 Trend-Break Exit (Close < MA50 - 1.0*ATR) + 3.0x ATR Stop-Loss to prevent whipsaws
+- Uncapped Trend Riding (optional fixed R:R cap) + 5-day Re-Entry Cooldown
+- Atomic file exports & per-symbol fault isolation
 """
 from __future__ import annotations
 
@@ -22,13 +25,26 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config_loader import load_settings, load_watchlist, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, safe_read_json
+
+LOG = get_logger("backtest.engine")
 
 
-def compute_indicators(df: pd.DataFrame, ma_short: int = 50, ma_mid: int = 150, ma_long: int = 200, atr_period: int = 14) -> pd.DataFrame:
+def compute_indicators(
+    df: pd.DataFrame,
+    ma_short: int = 50,
+    ma_mid: int = 150,
+    ma_long: int = 200,
+    atr_period: int = 14,
+    ma50_slope_lb: int = 10,
+    ma200_slope_lb: int = 20,
+) -> pd.DataFrame:
     work = df.sort_values("trade_date").copy().reset_index(drop=True)
     work["ma50"] = work["close"].rolling(ma_short).mean()
     work["ma150"] = work["close"].rolling(ma_mid).mean()
     work["ma200"] = work["close"].rolling(ma_long).mean()
+    work["ma50_prev"] = work["ma50"].shift(ma50_slope_lb)
+    work["ma200_prev"] = work["ma200"].shift(ma200_slope_lb)
 
     prev_close = work["close"].shift(1)
     tr = pd.concat(
@@ -53,15 +69,23 @@ def run_symbol_backtest(
     bt_cfg = settings["backtest"]
     sc_cfg = settings["screening"]
 
+    strategy_name = str(bt_cfg.get("strategy_version", "v2_trend_slope_buffered"))
     lookback_days = int(bt_cfg.get("lookback_trading_days", 504))
     initial_capital = float(bt_cfg.get("initial_capital", 100000.0))
     commission = float(bt_cfg.get("commission_rate", 0.001))
     slippage = float(bt_cfg.get("slippage_rate", 0.0005))
     rf_annual = float(bt_cfg.get("risk_free_rate_annual", 0.04))
     atr_period = int(bt_cfg.get("atr_period", 14))
-    sl_atr_mult = float(bt_cfg.get("stop_loss_atr_multiplier", 2.0))
+    sl_atr_mult = float(bt_cfg.get("stop_loss_atr_multiplier", 3.0))
+    ma50_buf_atr = float(bt_cfg.get("ma50_exit_buffer_atr", 1.0))
+    use_fixed_tp = bool(bt_cfg.get("use_fixed_take_profit_cap", False))
     tp_rr = float(bt_cfg.get("take_profit_rr_ratio", 2.5))
-    max_hold = int(bt_cfg.get("max_holding_days", 90))
+    max_hold = int(bt_cfg.get("max_holding_days", 180))
+    cooldown_bars = int(bt_cfg.get("reentry_cooldown_days", 5))
+    req_ma50_up = bool(bt_cfg.get("require_ma50_rising", True))
+    req_ma200_up = bool(bt_cfg.get("require_ma200_rising", True))
+    ma50_slope_lb = int(bt_cfg.get("ma50_slope_lookback", 10))
+    ma200_slope_lb = int(bt_cfg.get("ma200_slope_lookback", 20))
 
     ma_short = int(sc_cfg.get("ma_short", 50))
     ma_mid = int(sc_cfg.get("ma_mid", 150))
@@ -70,7 +94,7 @@ def run_symbol_backtest(
     if ohlcv.empty or len(ohlcv) < ma_long + 10:
         return {
             "symbol": symbol,
-            "strategy_name": "trend_ma_alignment",
+            "strategy_name": strategy_name,
             "status": "insufficient_data",
             "total_trades": 0,
             "win_rate": 0.0,
@@ -86,7 +110,7 @@ def run_symbol_backtest(
             "details": {"bars": len(ohlcv)},
         }
 
-    df = compute_indicators(ohlcv, ma_short, ma_mid, ma_long, atr_period)
+    df = compute_indicators(ohlcv, ma_short, ma_mid, ma_long, atr_period, ma50_slope_lb, ma200_slope_lb)
 
     cash = initial_capital
     shares = 0.0
@@ -97,7 +121,6 @@ def run_symbol_backtest(
     target_price = 0.0
     entry_idx = 0
     last_exit_idx = -999
-    cooldown_bars = int(bt_cfg.get("reentry_cooldown_days", 3))
 
     trades: list[dict[str, Any]] = []
     equity_curve: list[float] = []
@@ -113,16 +136,17 @@ def run_symbol_backtest(
             holding_days = i - entry_idx
             exit_price = None
             exit_reason = None
+            prev_atr = float(prev["atr"]) if pd.notna(prev["atr"]) else 0.0
 
             if float(row["low"]) <= stop_price:
                 exit_price = min(float(row["open"]), stop_price) * (1.0 - slippage)
                 exit_reason = "stop_loss"
-            elif float(row["high"]) >= target_price:
+            elif use_fixed_tp and float(row["high"]) >= target_price:
                 exit_price = max(float(row["open"]), target_price) * (1.0 - slippage)
                 exit_reason = "take_profit"
-            elif pd.notna(row["ma50"]) and float(row["close"]) < float(row["ma50"]):
+            elif pd.notna(row["ma50"]) and float(row["close"]) < (float(row["ma50"]) - ma50_buf_atr * prev_atr):
                 exit_price = float(row["close"]) * (1.0 - slippage)
-                exit_reason = "below_ma50"
+                exit_reason = "trend_break_ma50"
             elif holding_days >= max_hold:
                 exit_price = float(row["close"]) * (1.0 - slippage)
                 exit_reason = "max_holding_days"
@@ -149,7 +173,6 @@ def run_symbol_backtest(
                 in_pos = False
                 last_exit_idx = i
 
-        # Entry check: never re-enter on the same bar as an exit, and respect cooldown buffer
         elif (
             (i - last_exit_idx) >= cooldown_bars
             and pd.notna(prev["ma200"])
@@ -161,6 +184,11 @@ def run_symbol_backtest(
                 and float(prev["ma50"]) > float(prev["ma150"])
                 and float(prev["ma150"]) > float(prev["ma200"])
             )
+            if aligned and req_ma50_up:
+                aligned = pd.notna(prev["ma50_prev"]) and float(prev["ma50"]) > float(prev["ma50_prev"])
+            if aligned and req_ma200_up:
+                aligned = pd.notna(prev["ma200_prev"]) and float(prev["ma200"]) > float(prev["ma200_prev"])
+
             if aligned:
                 entry_price = float(row["open"]) * (1.0 + slippage)
                 risk_per_share = sl_atr_mult * float(prev["atr"])
@@ -177,7 +205,7 @@ def run_symbol_backtest(
         equity_curve.append(mark_equity)
         equity_dates.append(trade_date)
 
-    # Close any open position at last close for trade statistics
+    # Mark open position at last close
     if in_pos:
         last_row = df.iloc[-1]
         last_close = float(last_row["close"])
@@ -203,7 +231,7 @@ def run_symbol_backtest(
 
     running_max = eq.cummax()
     drawdowns = (eq - running_max) / running_max
-    max_drawdown_pct = round(float(drawdowns.min()) * 100.0, 2)  # negative percentage, e.g. -12.4
+    max_drawdown_pct = round(float(drawdowns.min()) * 100.0, 2)
 
     daily_returns = eq.pct_change().dropna()
     if len(daily_returns) > 1 and float(daily_returns.std()) > 0:
@@ -225,7 +253,7 @@ def run_symbol_backtest(
     gross_loss = abs(sum(t["pnl"] for t in losses))
     profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
 
-    # Current actionable trade plan levels based on latest bar
+    # Actionable next-session trade plan levels based on latest bar
     latest = df.iloc[-1]
     latest_close = float(latest["close"])
     latest_ma50 = float(latest["ma50"]) if pd.notna(latest["ma50"]) else latest_close * 0.92
@@ -233,9 +261,8 @@ def run_symbol_backtest(
 
     suggested_entry = round(latest_close, 4)
     atr_stop = latest_close - sl_atr_mult * latest_atr
-    ma50_stop = latest_ma50 * 0.985
-    # Choose the tighter valid stop below entry, while preserving at least 1x ATR breathing room
-    candidate_stop = max(atr_stop, ma50_stop) if ma50_stop < latest_close - 1.0 * latest_atr else atr_stop
+    ma50_buf_stop = latest_ma50 - ma50_buf_atr * latest_atr
+    candidate_stop = max(atr_stop, ma50_buf_stop) if ma50_buf_stop < latest_close - 1.2 * latest_atr else atr_stop
     suggested_stop_loss = round(max(candidate_stop, 0.01), 4)
     risk = max(suggested_entry - suggested_stop_loss, latest_atr)
     suggested_target = round(suggested_entry + tp_rr * risk, 4)
@@ -243,7 +270,7 @@ def run_symbol_backtest(
 
     return {
         "symbol": symbol,
-        "strategy_name": "trend_ma_alignment",
+        "strategy_name": strategy_name,
         "status": "ok",
         "total_trades": total_trades,
         "win_rate": win_rate_pct,
@@ -290,16 +317,21 @@ def run_batch_backtest(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for sym in symbols:
-        ohlcv = storage.get_ohlcv(sym)
-        metric = run_symbol_backtest(sym, ohlcv, settings)
-        storage.save_backtest_metric(date_str, metric)
-        results.append(metric)
+        try:
+            ohlcv = storage.get_ohlcv(sym)
+            metric = run_symbol_backtest(sym, ohlcv, settings)
+            storage.save_backtest_metric(date_str, metric)
+            results.append(metric)
+        except Exception as exc:
+            LOG.error("Backtest failed for %s: %s", sym, exc)
+            errors.append({"symbol": sym, "error": str(exc)})
 
     out_json = out_dir / f"backtest_{date_str}.json"
     out_csv = out_dir / f"backtest_{date_str}.csv"
-    payload = {"run_date": date_str, "count": len(results), "results": results}
-    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = {"run_date": date_str, "count": len(results), "errors": errors, "results": results}
+    atomic_write_json(out_json, payload)
 
     flat = [
         {k: v for k, v in r.items() if k != "details"}
@@ -310,12 +342,12 @@ def run_batch_backtest(
         }
         for r in results
     ]
-    pd.DataFrame(flat).to_csv(out_csv, index=False, encoding="utf-8-sig")
+    atomic_write_csv(pd.DataFrame(flat), out_csv, index=False, encoding="utf-8-sig")
     return payload
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stage 3: Historical Strategy Backtest & Trade Plan Engine.")
+    parser = argparse.ArgumentParser(description="Stage 3: Historical Strategy Backtest & Trade Plan Engine (v2).")
     parser.add_argument("--symbols", nargs="*", default=None, help="Symbols to backtest (e.g. NVDA 0700.HK)")
     parser.add_argument("--candidates-json", default=None, help="Load symbols from Stage 2 candidates JSON")
     parser.add_argument("--all-watchlist", action="store_true", help="Backtest all enabled watchlist symbols")
@@ -326,14 +358,14 @@ def main() -> None:
     settings = load_settings(args.config)
     symbols: list[str] = list(args.symbols or [])
     if args.candidates_json:
-        cand_data = json.loads(Path(args.candidates_json).read_text(encoding="utf-8"))
+        cand_data = safe_read_json(args.candidates_json, default={}, logger=LOG)
         symbols.extend([c["symbol"] for c in cand_data.get("candidates", [])])
     if args.all_watchlist:
         symbols.extend([w["symbol"] for w in load_watchlist(settings)])
     symbols = list(dict.fromkeys(symbols))
 
     if not symbols:
-        raise SystemExit("No symbols provided. Use --symbols or --candidates-json.")
+        raise SystemExit("No symbols provided. Use --symbols, --candidates-json, or --all-watchlist.")
 
     result = run_batch_backtest(settings, symbols, run_date=args.date)
     print(json.dumps(result, ensure_ascii=False, indent=2))

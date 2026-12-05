@@ -22,6 +22,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config_loader import load_settings, load_watchlist, resolve_path
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger
+
+LOG = get_logger("screener.trend")
 
 
 def evaluate_symbol(
@@ -180,16 +183,38 @@ def run_screening(
         sym = item["symbol"]
         mkt = item["market"]
         name = item.get("name", sym)
-        ohlcv = storage.get_ohlcv(sym)
-        res = evaluate_symbol(
-            symbol=sym,
-            market=mkt,
-            name=name,
-            ohlcv=ohlcv,
-            fundamental=funda_map.get(sym),
-            cfg=settings["screening"],
-        )
-        results.append(res)
+        try:
+            ohlcv = storage.get_ohlcv(sym)
+            res = evaluate_symbol(
+                symbol=sym,
+                market=mkt,
+                name=name,
+                ohlcv=ohlcv,
+                fundamental=funda_map.get(sym),
+                cfg=settings["screening"],
+            )
+            results.append(res)
+        except Exception as exc:
+            LOG.error("Screening failed for %s: %s", sym, exc)
+            results.append(
+                {
+                    "symbol": sym,
+                    "market": mkt.upper(),
+                    "name": name,
+                    "as_of_trade_date": None,
+                    "close": None,
+                    "ma50": None,
+                    "ma150": None,
+                    "ma200": None,
+                    "market_cap": None,
+                    "market_cap_yi": None,
+                    "avg_turnover_20d": None,
+                    "pct_above_ma50": None,
+                    "pct_from_52w_high": None,
+                    "passed": False,
+                    "fail_reasons": [f"screening_error: {exc}"],
+                }
+            )
 
     storage.save_screening_results(date_str, results)
 
@@ -211,20 +236,25 @@ def run_screening(
     if not full_df.empty:
         full_df_out = full_df.copy()
         full_df_out["fail_reasons"] = full_df_out["fail_reasons"].apply(lambda v: "; ".join(v))
-        full_df_out.to_csv(full_csv, index=False, encoding="utf-8-sig")
+        atomic_write_csv(full_df_out, full_csv, index=False, encoding="utf-8-sig")
 
     cand_df = pd.DataFrame(candidates)
     if not cand_df.empty:
         cand_df_out = cand_df.drop(columns=["fail_reasons"], errors="ignore")
-        cand_df_out.to_csv(cand_csv, index=False, encoding="utf-8-sig")
+        atomic_write_csv(cand_df_out, cand_csv, index=False, encoding="utf-8-sig")
     else:
-        pd.DataFrame(
-            columns=[
-                "symbol", "market", "name", "as_of_trade_date", "close",
-                "ma50", "ma150", "ma200", "market_cap_yi", "avg_turnover_20d",
-                "pct_above_ma50", "pct_from_52w_high",
-            ]
-        ).to_csv(cand_csv, index=False, encoding="utf-8-sig")
+        atomic_write_csv(
+            pd.DataFrame(
+                columns=[
+                    "symbol", "market", "name", "as_of_trade_date", "close",
+                    "ma50", "ma150", "ma200", "market_cap_yi", "avg_turnover_20d",
+                    "pct_above_ma50", "pct_from_52w_high",
+                ]
+            ),
+            cand_csv,
+            index=False,
+            encoding="utf-8-sig",
+        )
 
     summary = {
         "run_date": date_str,
@@ -236,7 +266,7 @@ def run_screening(
         "full_csv": str(full_csv),
         "candidates": candidates,
     }
-    cand_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_json(cand_json, summary)
     return summary
 
 

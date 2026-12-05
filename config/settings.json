@@ -44,15 +44,23 @@
     }
   },
   "backtest": {
+    "strategy_version": "v2_trend_slope_buffered",
     "lookback_trading_days": 504,
     "initial_capital": 100000.0,
     "commission_rate": 0.001,
     "slippage_rate": 0.0005,
     "risk_free_rate_annual": 0.04,
     "atr_period": 14,
-    "stop_loss_atr_multiplier": 2.0,
+    "require_ma50_rising": true,
+    "ma50_slope_lookback": 10,
+    "require_ma200_rising": true,
+    "ma200_slope_lookback": 20,
+    "stop_loss_atr_multiplier": 3.0,
+    "ma50_exit_buffer_atr": 1.0,
+    "use_fixed_take_profit_cap": false,
     "take_profit_rr_ratio": 2.5,
+    "reentry_cooldown_days": 5,
     "exit_below_ma": 50,
-    "max_holding_days": 90
+    "max_holding_days": 180
   }
 }

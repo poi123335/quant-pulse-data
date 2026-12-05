@@ -19,6 +19,7 @@ from src.collectors.save_catalysts import save_catalysts_payload
 from src.config_loader import load_settings
 from src.screener.trend_screener import run_screening
 from src.storage.db import QuantStorage
+from src.utils.resilience import atomic_write_json, atomic_write_text, retry_call, safe_read_json
 
 
 def _make_series(
@@ -48,6 +49,31 @@ def _make_series(
             "turnover": closes * vols,
         }
     )
+
+
+def verify_resilience_utilities() -> None:
+    attempts = {"n": 0}
+
+    def flaky() -> str:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise ConnectionError("transient timeout")
+        return "recovered"
+
+    out = retry_call(flaky, max_attempts=3, base_delay=0.01, jitter=0.0, label="test_flaky")
+    assert out == "recovered" and attempts["n"] == 3
+
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / "test.json"
+        atomic_write_json(p, {"ok": True, "count": 42})
+        assert safe_read_json(p)["count"] == 42
+        # Verify no leftover temp files
+        assert [f.name for f in Path(tmp).iterdir()] == ["test.json"]
+        # Verify safe fallback on corrupted JSON
+        bad = Path(tmp) / "corrupt.json"
+        atomic_write_text(bad, "{broken json")
+        assert safe_read_json(bad, default={"fallback": 1}) == {"fallback": 1}
+    print("[PASS] Resilience utilities (retry, atomic write, safe JSON fallback) verified.")
 
 
 def verify_workflow_syntax() -> None:
@@ -176,6 +202,7 @@ def verify_pipeline_e2e() -> None:
 
 
 if __name__ == "__main__":
+    verify_resilience_utilities()
     verify_workflow_syntax()
     verify_pipeline_e2e()
     print("ALL VERIFICATION CHECKS PASSED.")
