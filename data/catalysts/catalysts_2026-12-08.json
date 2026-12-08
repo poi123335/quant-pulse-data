@@ -1,0 +1,150 @@
+[
+  {
+    "symbol": "AVGO",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2026-12-09",
+    "ex_dividend_date": "2026-09-21",
+    "dividend_amount": "$2.60/年 (0.76%)",
+    "major_news": [
+      "倒數 1 日！將於明日 2026-12-09（週三）美股盤後公布 Q4 & FY2026 業績，市場聚焦客製化 AI 晶片（XPU）與 VMware 營收指引",
+      "最新收 $310.22（低於 MA50 -7.82%），業績前引伸波幅高企，嚴格迴避裸賣短倉期權或盲目追入"
+    ],
+    "risk_flags": [
+      "earnings_tomorrow_after_close",
+      "high_event_volatility"
+    ],
+    "summary": "明日（12-09）美股盤後放榜！屬本週最高波動事件催化劑，放榜前嚴守觀望紀律。",
+    "sources": [
+      "Yahoo Finance",
+      "Broadcom IR"
+    ]
+  },
+  {
+    "symbol": "JNJ",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-01-20",
+    "ex_dividend_date": "2026-11-24",
+    "dividend_amount": "$1.34/季 (今日 12-08 派息)",
+    "major_news": [
+      "今日（2026-12-08）舉行大型 Enterprise Business Review 並派發 Q4 現金股息 $1.34/股，管理層闡述 MedTech 及創新藥管線長期增長目標",
+      "週一收 $267.91（續守 MA50 上方 +0.51%，距 52 週高位 -7.24%），下季業績預計 2027-01-20"
+    ],
+    "risk_flags": [
+      "business_review_today",
+      "testing_ma50_support"
+    ],
+    "summary": "今日舉行企業業務回顧會兼派息日，緊守 50 天線支撐（+0.51%），屬防守型醫療龍頭代表。",
+    "sources": [
+      "BusinessWire",
+      "MarketBeat"
+    ]
+  },
+  {
+    "symbol": "AAPL",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-01-28",
+    "ex_dividend_date": "2026-11-12",
+    "dividend_amount": "$1.08/年 (0.31%)",
+    "major_news": [
+      "週一（12-07）於 50 天線獲得買盤支撐並反彈至 $349.46，領先 MA50 幅度由 +0.39% 擴大至 +1.38%（距 52 週高位僅 -3.15%）",
+      "下季業績預計 2027-01-28，短線技術面成功化解破位危機"
+    ],
+    "risk_flags": [
+      "ma50_bounce_confirmed"
+    ],
+    "summary": "於 50 天線關鍵防線成功企穩反彈至 $349.46（+1.38%），維持完整多頭排列。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "BMY",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-02-04",
+    "ex_dividend_date": "2027-01-02",
+    "dividend_amount": "醫療高息藍籌",
+    "major_news": [
+      "最新收 $64.69（高於 MA50 +5.48%，距 52 週高位僅 -4.78%），穩居 $100 以下美股趨勢達標與 TIER 1 期權雙榜",
+      "2027-01-15 月結 $60.0 Cash-Secured Put 期權金 $1.28（年化 20.5%，勝率 78.3%），到期前無業績跳空風險"
+    ],
+    "risk_flags": [
+      "tier1_wheel_candidate"
+    ],
+    "summary": "趨勢達標兼 TIER 1 期權首選！Sell 2027-01-15 $60P 年化回報 20.5%、勝率 78.3%。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "PFE",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-02-02",
+    "ex_dividend_date": "2026-11-06",
+    "dividend_amount": "高股息防守醫療股",
+    "major_news": [
+      "週一續升至 $28.92（高於 MA50 +0.82%，距 52 週高位 -6.67%），鞏固剛突破的多頭排列格局",
+      "低入場門檻 TIER 1 Wheel 首選：Sell 2027-01-15 $28.0P 收 $54（鎖倉僅 $2,800，年化 18.5%，勝率 69.7%）"
+    ],
+    "risk_flags": [
+      "low_capital_wheel_pick"
+    ],
+    "summary": "$30 以下小資金 Wheel 收租首選，技術面穩守 MA50 且無跨業績風險。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "CRWD",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-03-04",
+    "ex_dividend_date": null,
+    "dividend_amount": "無派息",
+    "major_news": [
+      "週一回調至 $245.47，緊貼 50 天線支撐（MA50 $244.28，僅高出 +0.49%），今晚開市須留意能否守穩 MA50",
+      "中長線均線（MA50 > MA150 > MA200）仍呈強勢多頭排列"
+    ],
+    "risk_flags": [
+      "testing_ma50_support"
+    ],
+    "summary": "短線回測 50 天線關鍵支撐位（+0.49%），宜待企穩信號確認後再行部署。",
+    "sources": [
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "0939.HK",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-03-28",
+    "ex_dividend_date": "2026-12-03",
+    "dividend_amount": "中期息 RMB 0.201/股 (2027-01-26 派發)",
+    "major_news": [
+      "今日（12-08）港股收報 HK$9.81，輕微回落至 MA50（HK$9.91）下方 -0.99%，暫由達標轉為港股頭號準達標觀察股",
+      "MA50 > MA150 > MA200 長線上升結構未變，若重返 HK$9.92 以上即可重新晉升達標"
+    ],
+    "risk_flags": [
+      "just_below_ma50_0.99pct"
+    ],
+    "summary": "今日微跌穿 50 天線（差 0.99%）暫退居港股頭號準達標股，密切留意能否迅速收復 HK$9.91。",
+    "sources": [
+      "HKEX",
+      "Yahoo Finance"
+    ]
+  },
+  {
+    "symbol": "MA",
+    "scan_date": "2026-12-08",
+    "earnings_date": "2027-01-28",
+    "ex_dividend_date": "2027-01-08",
+    "dividend_amount": "$1.00/季 (上調 15%)",
+    "major_news": [
+      "週一再升至 $674.55，距 52 週歷史高位僅 -1.12%（僅次於 PG 的 -0.82%），受惠季度股息上調 15% 及 160 億美元回購計劃"
+    ],
+    "risk_flags": [
+      "near_52w_high"
+    ],
+    "summary": "強勢逼近 52 週新高（僅差 1.12%），基本面與股東回報雙優。",
+    "sources": [
+      "Mastercard IR"
+    ]
+  }
+]
