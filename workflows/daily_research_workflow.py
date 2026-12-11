@@ -106,12 +106,26 @@ RISK_AUDIT_SCHEMA = {
         "earnings_within_14d": {"type": "boolean"},
         "ex_dividend_soon": {"type": "boolean"},
         "risk_level": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH"]},
+        "bull_case_2_points": {"type": "array", "items": {"type": "string"}},
+        "bear_case_2_points": {"type": "array", "items": {"type": "string"}},
+        "invalidation_rule": {"type": "string"},
+        "action": {"type": "string", "enum": ["BUY", "WATCH", "AVOID"]},
         "key_catalysts": {"type": "array", "items": {"type": "string"}},
         "risk_flags": {"type": "array", "items": {"type": "string"}},
         "position_sizing_note": {"type": "string"},
         "fundamental_summary": {"type": "string"},
     },
-    "required": ["symbol", "earnings_within_14d", "risk_level", "risk_flags", "fundamental_summary"],
+    "required": [
+        "symbol",
+        "earnings_within_14d",
+        "risk_level",
+        "bull_case_2_points",
+        "bear_case_2_points",
+        "invalidation_rule",
+        "action",
+        "risk_flags",
+        "fundamental_summary",
+    ],
 }
 
 REPORT_SCHEMA = {
@@ -268,23 +282,31 @@ Evaluate:
     )
 
     risk_agent = agent(
-        prompt=f"""You are an institutional Earnings & Fundamental Risk Auditor checking candidate {sym} ({cand.get('name', '')}) on {RUN_DATE}.
+        prompt=f"""You are the Institutional Risk Auditor & Adversarial Bull/Bear Debate Officer checking candidate {sym} ({cand.get('name', '')}) on {RUN_DATE}.
 
-Screening & Fundamental Snapshot:
+Strict Institutional Guardrails (Backtest-Verified v3 Rules):
+- NEVER fabricate numbers or predict prices from memory. Cite ONLY exact numbers from the provided point-in-time data below.
+- DO NOT reject strong multi-factor trend setups merely due to a single overbought oscillator; evaluate holistically via the S4 4-dimension score (mf_score={cand.get('mf_score')}, Trend 30% + Momentum 25% + Mean Reversion 25% + Volatility 20%) and S5 dip status (dip_signal={cand.get('dip_signal')}, RSI14={cand.get('rsi14')}).
+- MANDATORY 14-DAY EARNINGS VETO: If earnings release is within 14 calendar days, you MUST flag `earnings_within_14d=true`, add `"HIGH_EVENT_RISK"` to `risk_flags`, set `risk_level="HIGH"`, and set `action="AVOID"` or `"WATCH"` (never `"BUY"` ahead of earnings).
+
+Screening & Multi-Factor Snapshot:
 {json.dumps(cand, ensure_ascii=False, indent=2)}
+
+Historical Backtest Snapshot (3.0x ATR stop-loss & buffered MA50 exit):
+{json.dumps(bt_data, ensure_ascii=False, indent=2)}
 
 Catalyst & News Scan (from Browser Agent):
 {json.dumps(cat_data, ensure_ascii=False, indent=2)}
 
 Also check `data/csv/fundamentals_latest.csv` (and `data/csv/orderbook/{sym}_latest.json` if it exists for HK stocks) if you need extra fundamental ratios or orderbook spread/imbalance data.
 
-Assess:
-1. Is earnings release within the next 14 calendar days? (High gap-risk flag)
-2. Is ex-dividend date imminent?
-3. Valuation / profitability sanity check (PE, ROE, Revenue Growth) and any headline/regulatory risks.
-4. Output a risk_level (LOW / MEDIUM / HIGH), position_sizing_note (e.g., standard size vs half-size ahead of earnings), and concise Traditional Chinese summary.""",
+Required Adversarial Output (Traditional Chinese):
+1. `bull_case_2_points`: Exactly 2 strongest quantified bullish arguments (citing exact metrics).
+2. `bear_case_2_points`: Exactly 2 most fatal quantified bearish/event risks (countering sycophancy bias).
+3. `invalidation_rule`: Explicit exit/invalidation price or condition (anchored to 3.0x ATR stop or MA50 break).
+4. `action` (`BUY` / `WATCH` / `AVOID`), `risk_level` (`LOW` / `MEDIUM` / `HIGH`), `position_sizing_note`, and concise `fundamental_summary`.""",
         schema=RISK_AUDIT_SCHEMA,
-        role=f"Risk Auditor: {sym}",
+        role=f"Risk & Debate Officer: {sym}",
         model="flash",
     )
 
@@ -318,7 +340,11 @@ Write today's institutional daily research report in Traditional Chinese (Hong K
 
 Inputs:
 - Run Date: {RUN_DATE}
-- Screening Summary: Total Scanned = {screen_summary['total_scanned']}, Passed = {screen_summary['total_passed']}, Near-Miss = {len(near_miss)}
+- Screening Summary: Total Scanned = {screen_summary['total_scanned']}, Passed = {screen_summary['total_passed']}, Oversold Dip Radar = {screen_summary.get('total_oversold_radar', 0)}, Near-Miss = {len(near_miss)}
+- S5 Oversold Mean-Reversion Dip Radar (2Y Backtest: 69.4% Win Rate, -7.7% MDD):
+{json.dumps(screen_summary.get('oversold_radar', []), ensure_ascii=False, indent=2)}
+- S4 Top Multi-Factor Leaders (2Y Backtest: +55.3%, PF 2.01):
+{json.dumps(screen_summary.get('top_mf_leaders', [])[:8], ensure_ascii=False, indent=2)}
 - Full Watchlist Breadth Rows:
 {json.dumps(full_rows, ensure_ascii=False, indent=2)}
 - Passing Candidates Multi-Agent Analyses (Quant Backtest + Earnings/Risk Audit):

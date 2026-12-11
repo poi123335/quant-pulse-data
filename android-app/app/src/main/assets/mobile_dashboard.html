@@ -79,7 +79,7 @@
         催化劑與事件風險雷達
       </button>
       <button data-tab="options" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        期權收金策略室 (20隻 &lt;$100美股)
+        期權策略室 v3 (含賺多過蝕價差)
       </button>
     </nav>
 
@@ -208,8 +208,26 @@
       </div>
     </section>
 
-    <!-- TAB 2: Full 50-Stock Screener + 2Y Metrics Table -->
+    <!-- TAB 2: Full 70-Stock Screener + S4 Multi-Factor + S5 Dip Radar -->
     <section id="tab-screener" class="tab-panel hidden space-y-4">
+      <!-- S4 Multi-Factor Top 6 & S5 Oversold Dip Radar Strip -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold">S4 四維多因子強勢領跑（2年實測 +55.3% / PF 2.01）</span>
+            <span class="text-[var(--muted-foreground)] font-mono">Trend·Mom·MR·Vol</span>
+          </div>
+          <div id="mfLeadersStrip" class="flex flex-wrap gap-1.5"></div>
+        </div>
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold">S5 超賣均值回歸雷達（2年勝率 69.4% / 回撤 -7.7%）</span>
+            <span class="text-[var(--muted-foreground)] font-mono">RSI&lt;32 + 布林下軌</span>
+          </div>
+          <div id="dipRadarStrip" class="flex flex-wrap gap-1.5"></div>
+        </div>
+      </div>
+
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
@@ -231,7 +249,9 @@
             </select>
             <select id="statusFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
               <option value="ALL">全部狀態</option>
-              <option value="PASS">達標</option>
+              <option value="PASS">趨勢達標</option>
+              <option value="MF_HIGH">S4 四維強勢 (&gt;=0.35)</option>
+              <option value="DIP">S5 超賣反彈雷達</option>
               <option value="NEARMISS">準達標</option>
               <option value="FAIL">未達標</option>
             </select>
@@ -247,6 +267,8 @@
                 <th class="py-2.5 px-2">市場</th>
                 <th class="py-2.5 px-2">狀態</th>
                 <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="c">現價</th>
+                <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="mf">S4四維分</th>
+                <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="rsi">RSI14/抄底</th>
                 <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="p50">距MA50</th>
                 <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="p52">距52週高</th>
                 <th class="py-2.5 px-2 text-right cursor-pointer hover:text-[var(--foreground)]" data-sort="mc">市值(億)</th>
@@ -337,10 +359,11 @@
             <div>
               <label class="text-[var(--muted-foreground)] block mb-1">期權收金策略模式</label>
               <select id="optModeSelect" class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-                <option value="RECOMMENDED">系統推薦策略（依趨勢與IV自動配對）</option>
+                <option value="RECOMMENDED">系統推薦策略（VRP×多因子×正EV自動配對）</option>
+                <option value="BCS">Bull Call Debit Spread (買方價差・賺多過蝕)</option>
                 <option value="CSP">Cash-Secured Put (賣出認沽 / Wheel)</option>
                 <option value="PCS">Bull Put Spread (牛市認沽價差・控險)</option>
-                <option value="IC">Iron Condor (鐵鷹價差・雙邊收租)</option>
+                <option value="IC">Iron Condor (鐵鷹價差・高VRP收租)</option>
                 <option value="CC">Covered Call (備兌認購・持股收租)</option>
               </select>
             </div>
@@ -369,6 +392,7 @@
               </select>
               <select id="optStratFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
                 <option value="ALL">全部策略</option>
+                <option value="Bull Call">Bull Call Debit (賺多過蝕)</option>
                 <option value="Cash-Secured">Cash-Secured Put (Wheel)</option>
                 <option value="Iron Condor">Iron Condor (鐵鷹)</option>
                 <option value="Bull Put">Bull Put Spread (牛市價差)</option>
@@ -383,11 +407,12 @@
                 <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
                   <th class="py-2 px-2">分層</th>
                   <th class="py-2 px-2">代號 / 現價</th>
-                  <th class="py-2 px-2">推薦策略與合約 (43 DTE)</th>
+                  <th class="py-2 px-2">推薦策略與合約</th>
                   <th class="py-2 px-2 text-right">IV (VRP)</th>
-                  <th class="py-2 px-2 text-right">每張期權金</th>
+                  <th class="py-2 px-2 text-right">最高利潤/收金</th>
                   <th class="py-2 px-2 text-right">擔保/最大風險</th>
-                  <th class="py-2 px-2 text-right">年化收益</th>
+                  <th class="py-2 px-2 text-right">賺賠比 R:R</th>
+                  <th class="py-2 px-2 text-right">管理 EV</th>
                   <th class="py-2 px-2 text-right">勝率 POP</th>
                   <th class="py-2 px-2 text-center">跨業績</th>
                 </tr>
@@ -470,6 +495,8 @@
         `${ROWS.length} 隻機構核心持倉（${usCnt} 美股含 ${usSub100.length} 隻 <$100 + ${hkCnt} 港股）· 市值 10–100,000 億 · Close > MA50 > MA150 > MA200 · 2 年完整策略驗證`;
 
       const passSub100 = passed.filter(r => r.c < 100).sort((a, b) => b.sh - a.sh);
+      const topMf = [...ROWS].filter(r => r.mf !== null && r.mf !== undefined).sort((a, b) => b.mf - a.mf)[0];
+      const dipList = ROWS.filter(r => r.dip && r.dip !== "NONE");
 
       document.getElementById("kpiStrip").innerHTML = `
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
@@ -513,13 +540,13 @@
 
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
           <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>$100 以下即時達標焦點</span><span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--success)] font-semibold">${passSub100.length} 隻</span>
+            <span>S4 四維強勢 &amp; S5 超賣雷達</span><span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--success)] font-semibold">${dipList.length} 抄底訊號</span>
           </div>
           <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-base font-bold font-mono truncate">${passSub100.map(x => x.s.replace('.HK','')).join(' · ')}</span>
+            <span class="text-base font-bold font-mono truncate">${topMf ? `${topMf.s} (MF ${topMf.mf >= 0 ? '+' : ''}${fmt(topMf.mf, 2)})` : passSub100.map(x => x.s).join(' · ')}</span>
           </div>
-          <div class="mt-2 text-xs text-[var(--muted-foreground)]">
-            全場總冠軍 ${topAll.s} (夏普 ${topAll.sh.toFixed(2)}) · 0939.HK 填權上 $10.04
+          <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono truncate">
+            抄底雷達：${dipList.length ? dipList.map(x => `${x.s}(RSI ${x.rsi})`).slice(0, 4).join(' · ') : '目前無極端超賣'}
           </div>
         </div>`;
     }
@@ -907,8 +934,40 @@
     window.addEventListener("themechange", drawChart);
     new ResizeObserver(drawChart).observe(document.getElementById("chartWrap"));
 
-    // TAB 2: Screener + 2Y Table
+    // TAB 2: Screener + S4/S5 Strips + 2Y Table
+    function renderMfAndDipStrips() {
+      const mfWrap = document.getElementById("mfLeadersStrip");
+      const dipWrap = document.getElementById("dipRadarStrip");
+      if (!mfWrap || !dipWrap) return;
+      mfWrap.innerHTML = "";
+      dipWrap.innerHTML = "";
+
+      const topMf = [...ROWS].filter(r => r.mf !== null && r.mf !== undefined).sort((a, b) => b.mf - a.mf).slice(0, 8);
+      topMf.forEach(r => {
+        const btn = document.createElement("button");
+        btn.className = "px-2 py-1 rounded-md text-xs font-mono bg-[var(--background)] border border-[var(--border)] hover:bg-[var(--secondary)] flex items-center gap-1.5";
+        btn.innerHTML = `<span class="font-bold">${r.s}</span><span class="${r.mf >= 0.35 ? 'text-[var(--success)] font-semibold' : 'text-[var(--muted-foreground)]'}">${r.mf >= 0 ? '+' : ''}${fmt(r.mf, 2)}</span>`;
+        btn.addEventListener("click", () => { selectStock(r.s); setTab("overview"); });
+        mfWrap.appendChild(btn);
+      });
+
+      const dips = ROWS.filter(r => r.dip && r.dip !== "NONE").sort((a, b) => (a.rsi ?? 99) - (b.rsi ?? 99));
+      if (!dips.length) {
+        dipWrap.innerHTML = `<span class="text-xs text-[var(--muted-foreground)]">今日全名單暫無 RSI &lt; 38 貼近布林下軌之超賣標的（市場未見恐慌性超跌）。</span>`;
+      } else {
+        dips.forEach(r => {
+          const isBuy = r.dip === "OVERSOLD_BUY";
+          const btn = document.createElement("button");
+          btn.className = "px-2 py-1 rounded-md text-xs font-mono bg-[var(--background)] border border-[var(--border)] hover:bg-[var(--secondary)] flex items-center gap-1.5";
+          btn.innerHTML = `<span class="font-bold">${r.s}</span><span class="${isBuy ? 'text-[var(--success)] font-bold' : 'text-[var(--warning)]'}">${isBuy ? '超賣買點' : '超賣觀察'}</span><span class="text-[var(--muted-foreground)]">RSI ${fmt(r.rsi, 1)}</span>`;
+          btn.addEventListener("click", () => { selectStock(r.s); setTab("overview"); });
+          dipWrap.appendChild(btn);
+        });
+      }
+    }
+
     function renderTable() {
+      renderMfAndDipStrips();
       const q = document.getElementById("searchInput").value.trim().toLowerCase();
       const mkt = document.getElementById("marketFilter").value;
       const px = document.getElementById("priceFilter").value;
@@ -921,7 +980,9 @@
         if (px === "US_LT100" && !(r.m === "US" && r.c < 100)) return false;
         if (px === "GE100" && !(r.c >= 100)) return false;
         if (sec !== "ALL" && r.sec !== sec) return false;
-        if (st !== "ALL" && r.st !== st) return false;
+        if (st === "MF_HIGH" && !((r.mf ?? -9) >= 0.35)) return false;
+        else if (st === "DIP" && !(r.dip && r.dip !== "NONE")) return false;
+        else if (st !== "ALL" && st !== "MF_HIGH" && st !== "DIP" && r.st !== st) return false;
         if (q && !(r.s.toLowerCase().includes(q) || r.n.toLowerCase().includes(q) || r.sec.toLowerCase().includes(q))) return false;
         return true;
       });
@@ -937,6 +998,12 @@
       tbody.innerHTML = "";
       list.forEach(r => {
         const sm = statusMeta(r.st);
+        const mfVal = r.mf ?? 0;
+        const dipBadge = r.dip === "OVERSOLD_BUY"
+          ? '<span class="ml-1 px-1 py-0.5 rounded text-[10px] font-sans bg-[var(--secondary)] text-[var(--success)] font-bold">超賣買點</span>'
+          : r.dip === "DIP_WATCH"
+          ? '<span class="ml-1 px-1 py-0.5 rounded text-[10px] font-sans bg-[var(--secondary)] text-[var(--warning)]">觀察</span>'
+          : '';
         const tr = document.createElement("tr");
         tr.className = "hover:bg-[var(--secondary)] cursor-pointer transition-colors";
         tr.innerHTML = `
@@ -944,6 +1011,8 @@
           <td class="py-2 px-2">${r.m}</td>
           <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-xs font-sans font-semibold ${sm.cls}">${sm.text}</span></td>
           <td class="py-2 px-2 text-right font-semibold">${fmt(r.c)}</td>
+          <td class="py-2 px-2 text-right font-bold ${mfVal >= 0.35 ? 'text-[var(--success)]' : mfVal < 0 ? 'text-[var(--error)]' : ''}">${mfVal >= 0 ? '+' : ''}${fmt(mfVal, 2)}</td>
+          <td class="py-2 px-2 text-right">${r.rsi !== null && r.rsi !== undefined ? fmt(r.rsi, 1) : '—'}${dipBadge}</td>
           <td class="py-2 px-2 text-right ${r.p50 >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${r.p50 > 0 ? '+' : ''}${fmt(r.p50)}%</td>
           <td class="py-2 px-2 text-right">${fmt(r.p52)}%</td>
           <td class="py-2 px-2 text-right">${fmt(r.mc, 0)}</td>
@@ -1087,31 +1156,32 @@
       if (!OPTIONS.length) return;
       const t1 = OPTIONS.filter(x => x.tier === "TIER_1");
       const earnRisk = OPTIONS.filter(x => x.earnings_before_exp);
-      const bestWheel = [...OPTIONS].filter(x => !x.earnings_before_exp).sort((a, b) => b.csp.ann_yield_pct - a.csp.ann_yield_pct)[0];
+      const asymPicks = OPTIONS.filter(x => x.primary_payoff_type === "DEBIT_ASYM" && !x.earnings_before_exp);
+      const bestEv = [...OPTIONS].filter(x => !x.earnings_before_exp).sort((a, b) => (b.primary_ev_1c ?? -999) - (a.primary_ev_1c ?? -999))[0];
 
       document.getElementById("optKpiStrip").innerHTML = `
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">Tier 1 優選收金標的</div>
+          <div class="text-xs text-[var(--muted-foreground)]">Tier 1 正 EV 優選標的</div>
           <div class="mt-1.5 text-2xl font-bold font-mono text-[var(--success)]">${t1.length} / ${OPTIONS.length} 隻</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${t1.map(x => x.symbol).join(" · ")}</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${t1.map(x => x.symbol).join(" · ") || "暫無達標"}</div>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">最高 Wheel (CSP) 年化</div>
+          <div class="text-xs text-[var(--muted-foreground)]">最高正預期值 (Managed EV)</div>
           <div class="mt-1.5 flex items-baseline gap-2">
-            <span class="text-2xl font-bold font-mono">${bestWheel.symbol}</span>
-            <span class="text-sm font-mono font-bold text-[var(--success)]">${bestWheel.csp.ann_yield_pct}%</span>
+            <span class="text-2xl font-bold font-mono">${bestEv ? bestEv.symbol : "—"}</span>
+            <span class="text-sm font-mono font-bold text-[var(--success)]">${bestEv ? `+$${fmt(bestEv.primary_ev_1c, 0)}/張` : ""}</span>
           </div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">收 $${bestWheel.csp.credit_1c}/張 · POP ${bestWheel.csp.pop}%</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${bestEv ? `R:R ${fmt(bestEv.primary_rr_ratio, 2)}x · POP ${bestEv.primary_pop}%` : ""}</div>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">標準月結合約窗口</div>
-          <div class="mt-1.5 text-2xl font-bold font-mono">${OPTIONS[0].expiry}</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)]">${OPTIONS[0].dte} DTE · 最佳 Theta 衰減窗口</div>
+          <div class="text-xs text-[var(--muted-foreground)]">賺多過蝕（買方牛市價差）</div>
+          <div class="mt-1.5 text-2xl font-bold font-mono text-[var(--primary)]">${asymPicks.length} 隻觸發</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${asymPicks.map(x => x.symbol).slice(0, 5).join(" · ") || "目前 IV 偏貴以賣方為主"}</div>
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
           <div class="text-xs text-[var(--muted-foreground)]">跨業績地雷自動攔截</div>
           <div class="mt-1.5 text-2xl font-bold font-mono text-[var(--error)]">${earnRisk.length} 隻迴避</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${earnRisk.map(x => x.symbol).join(" · ") || "無"}（勿跨財報賣空）</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono">${earnRisk.map(x => x.symbol).join(" · ") || "無"}（勿跨財報開倉）</div>
         </div>`;
 
       const sel = document.getElementById("optSymbolSelect");
@@ -1148,20 +1218,35 @@
       };
 
       const effMode = mode === "RECOMMENDED"
-        ? (o.rec_strategy.startsWith("Cash-Secured") ? "CSP" : o.rec_strategy.startsWith("Iron Condor") ? "IC" : o.rec_strategy.startsWith("Bull Put") ? "PCS" : "CSP")
+        ? (o.rec_strategy.startsWith("Bull Call") ? "BCS" : o.rec_strategy.startsWith("Cash-Secured") ? "CSP" : o.rec_strategy.startsWith("Iron Condor") ? "IC" : o.rec_strategy.startsWith("Bull Put") ? "PCS" : "CSP")
         : mode;
 
-      if (effMode === "CSP") {
+      let rr = o.primary_rr_ratio ?? 0, ev1 = o.primary_ev_1c ?? 0, tp1 = o.primary_tp_1c ?? (cr1 * 0.5), sl1 = o.primary_sl_1c ?? cr1;
+      let profitLbl = "即時落袋總期權金", riskLbl = "所需擔保 / 最大風險", ruleLbl = "50% 止盈 / 1.0x 止蝕";
+
+      if (effMode === "BCS" && o.bcs) {
+        const b = o.bcs;
+        legsHtml = [
+          pill("BUY", `${qty}張 ${o.expiry} $${b.long_strike} Call（買入主升腿）`),
+          pill("SELL", `${qty}張 ${o.expiry} $${b.short_strike} Call（賣出降成本）`)
+        ].join("");
+        cr1 = b.max_profit_1c; cap1 = b.max_risk_1c; roc = b.roc_pct; ann = b.ann_yield_pct; pop = b.pop;
+        rr = b.reward_risk_ratio; ev1 = b.managed_ev_1c; tp1 = b.managed_tp_1c; sl1 = b.managed_sl_1c;
+        profitLbl = "最高潛在利潤（賺多過蝕）"; riskLbl = "淨付出成本（最大虧損）"; ruleLbl = "+75% 止盈 / -50% 止蝕";
+        extra = `淨付 $${b.debit_per_share}/股 · 價差寬度 $${b.width} · 打和價 $${b.breakeven}`;
+      } else if (effMode === "CSP") {
         legsHtml = pill("SELL", `${qty}張 ${o.expiry} $${o.csp.strike} Put @ $${o.csp.mid}（收期權金）`);
         cr1 = o.csp.credit_1c; cap1 = o.csp.collateral_1c; roc = o.csp.roc_pct; ann = o.csp.ann_yield_pct; pop = o.csp.pop;
-        extra = `打和價 $${o.csp.breakeven}（較現價折讓 ${o.csp.buffer_pct}%）`;
+        rr = o.csp.reward_risk_ratio ?? rr; ev1 = o.csp.managed_ev_1c ?? ev1; tp1 = o.csp.managed_tp_1c ?? (cr1 * 0.5); sl1 = o.csp.managed_sl_1c ?? cr1;
+        extra = `打和價 $${o.csp.breakeven}（折讓 ${o.csp.buffer_pct}%）· 實務 2x ATR 風控風險約 $${fmt(o.csp.atr_risk_1c || cap1, 0)}`;
       } else if (effMode === "PCS" && o.pcs) {
         legsHtml = [
           pill("SELL", `${qty}張 ${o.expiry} $${o.pcs.short_strike} Put（主要收金）`),
           pill("BUY", `${qty}張 ${o.expiry} $${o.pcs.long_strike} Put（買保險鎖定最大虧損）`)
         ].join("");
         cr1 = o.pcs.credit_1c; cap1 = o.pcs.max_risk_1c; roc = o.pcs.roc_pct; ann = o.pcs.ann_yield_pct; pop = o.pcs.pop;
-        extra = `淨收 $${o.pcs.credit_per_share}/股 · 價差寬度 $${o.pcs.width} · 打和價 $${o.pcs.breakeven}`;
+        rr = o.pcs.reward_risk_ratio ?? rr; ev1 = o.pcs.managed_ev_1c ?? ev1; tp1 = o.pcs.managed_tp_1c ?? (cr1 * 0.5); sl1 = o.pcs.managed_sl_1c ?? cr1;
+        extra = `淨收 $${o.pcs.credit_per_share}/股（佔翼寬 ${o.pcs.credit_to_width_pct ?? '—'}%）· 打和價 $${o.pcs.breakeven}`;
       } else if (effMode === "IC" && o.iron_condor) {
         const ic = o.iron_condor;
         legsHtml = [
@@ -1171,7 +1256,8 @@
           pill("BUY", `${qty}張 ${o.expiry} $${ic.call_long} Call（上方買保險）`)
         ].join("");
         cr1 = ic.credit_1c; cap1 = ic.max_risk_1c; roc = ic.roc_pct; ann = ic.ann_yield_pct; pop = ic.pop;
-        extra = `到期股價留於 ${ic.profit_range} 內即賺錢（淨收 $${ic.credit_per_share}/股）`;
+        rr = ic.reward_risk_ratio ?? rr; ev1 = ic.managed_ev_1c ?? ev1; tp1 = ic.managed_tp_1c ?? (cr1 * 0.5); sl1 = ic.managed_sl_1c ?? cr1;
+        extra = `獲利區間 ${ic.profit_range}（收金佔翼寬 ${ic.credit_to_width_pct ?? '—'}%）`;
       } else if (effMode === "CC" && o.covered_call) {
         const cc = o.covered_call;
         legsHtml = [
@@ -1179,6 +1265,7 @@
           pill("SELL", `${qty}張 ${o.expiry} $${cc.strike} Call @ $${cc.mid}（收期權金）`)
         ].join("");
         cr1 = cc.credit_1c; cap1 = Math.round(o.spot * 100); roc = Number(((cr1 / cap1) * 100).toFixed(2)); ann = cc.ann_yield_pct; pop = Number(((1 - Math.abs(cc.delta)) * 100).toFixed(1));
+        rr = Number((cr1 / Math.max(1, cap1 * 0.08)).toFixed(2)); ev1 = Number((cr1 * 0.35).toFixed(1)); tp1 = cr1 * 0.5; sl1 = cr1;
         extra = `若被行權每股額外賺取價差 $${fmt(Math.max(0, cc.strike - o.spot))}`;
       } else {
         legsHtml = pill("SELL", `${qty}張 ${o.expiry} $${o.csp.strike} Put @ $${o.csp.mid}`);
@@ -1186,16 +1273,18 @@
 
       const totCr = cr1 * qty;
       const totCap = cap1 * qty;
-      const tp50 = (totCr * 0.5).toFixed(0);
-      const sl2x = (totCr * 2.0).toFixed(0);
+      const totEv = ev1 * qty;
+      const totTp = (tp1 * qty).toFixed(0);
+      const totSl = (sl1 * qty).toFixed(0);
 
       document.getElementById("optSimOutput").innerHTML = `
         <div class="font-mono space-y-1.5 pb-2 border-b border-[var(--border)]">${legsHtml}</div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">即時落袋總期權金</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(totCr, 0)}</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">所需擔保 / 最大風險</span><span class="font-mono font-semibold">$${fmt(totCap, 0)}</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">43日回報 / 年化收益</span><span class="font-mono font-bold text-[var(--success)]">${roc}% / ${ann}%</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">模型勝率 (POP) / IV</span><span class="font-mono">${pop}% / ${o.iv_pct}% (VRP ${o.vrp_ratio}x)</span></div>
-        <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">50% 止盈目標 / 2x 止蝕線</span><span class="font-mono">+$${tp50} / -$${sl2x}</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">${profitLbl}</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(totCr, 0)}</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">${riskLbl}</span><span class="font-mono font-semibold">$${fmt(totCap, 0)}</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">賺賠比 (R:R) / 管理預期值 (EV)</span><span class="font-mono font-bold ${ev1 > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${fmt(rr, 2)}x / ${totEv >= 0 ? '+' : ''}$${fmt(totEv, 0)}</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">${o.dte}日回報 / 年化收益</span><span class="font-mono">${roc}% / ${ann}%</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">模型勝率 (POP) / IV (VRP)</span><span class="font-mono">${pop}% / ${o.iv_pct}% (${o.vrp_ratio}x)</span></div>
+        <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">${ruleLbl}</span><span class="font-mono">+$${totTp} / -$${totSl}</span></div>
         ${extra ? `<div class="text-[var(--muted-foreground)] pt-1">${extra}</div>` : ""}
         ${o.earnings_before_exp ? `<div class="text-[var(--error)] font-semibold pt-1">警告：此合約跨越業績公布日（${o.earnings_date || '期內'}），建議避開或改用業績前週期！</div>` : ""}`;
       document.getElementById("optSimReason").textContent = `${o.rec_zh}：${o.rec_reason}`;
@@ -1214,7 +1303,9 @@
       list.forEach(o => {
         const tb = tierBadge(o.tier);
         let clearLegs = o.primary_legs;
-        if (o.rec_strategy.startsWith("Iron Condor") && o.iron_condor) {
+        if (o.rec_strategy.startsWith("Bull Call") && o.bcs) {
+          clearLegs = `BUY $${o.bcs.long_strike}C / SELL $${o.bcs.short_strike}C @ $${o.bcs.debit_per_share}`;
+        } else if (o.rec_strategy.startsWith("Iron Condor") && o.iron_condor) {
           const ic = o.iron_condor;
           clearLegs = `SELL $${ic.put_short}P / BUY $${ic.put_long}P + SELL $${ic.call_short}C / BUY $${ic.call_long}C`;
         } else if (o.rec_strategy.startsWith("Bull Put") && o.pcs) {
@@ -1222,16 +1313,20 @@
         } else {
           clearLegs = `SELL $${o.csp.strike}P @ $${o.csp.mid}`;
         }
+        const rr = o.primary_rr_ratio ?? 0;
+        const ev = o.primary_ev_1c ?? 0;
+        const isAsym = o.primary_payoff_type === "DEBIT_ASYM";
         const tr = document.createElement("tr");
         tr.className = "hover:bg-[var(--secondary)] cursor-pointer transition-colors";
         tr.innerHTML = `
           <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-xs font-sans font-semibold ${tb.cls}">${tb.txt}</span></td>
-          <td class="py-2 px-2 font-bold">${o.symbol}<div class="text-xs font-normal text-[var(--muted-foreground)]">$${fmt(o.spot)} (MA50 ${o.pct_ma50 >= 0 ? '+' : ''}${o.pct_ma50}%)</div></td>
-          <td class="py-2 px-2 font-sans"><div class="font-semibold">${o.rec_strategy}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${clearLegs}</div></td>
+          <td class="py-2 px-2 font-bold">${o.symbol}<div class="text-xs font-normal text-[var(--muted-foreground)]">$${fmt(o.spot)} · MF ${(o.mf_score ?? 0) >= 0 ? '+' : ''}${fmt(o.mf_score ?? 0, 2)}</div></td>
+          <td class="py-2 px-2 font-sans"><div class="font-semibold ${isAsym ? 'text-[var(--primary)]' : ''}">${o.rec_strategy}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${clearLegs}</div></td>
           <td class="py-2 px-2 text-right">${o.iv_pct}%<div class="text-xs text-[var(--muted-foreground)]">${o.vrp_ratio}x</div></td>
           <td class="py-2 px-2 text-right font-bold text-[var(--success)]">+$${fmt(o.primary_credit_1c, 0)}</td>
           <td class="py-2 px-2 text-right">$${fmt(o.primary_capital_1c, 0)}</td>
-          <td class="py-2 px-2 text-right font-bold text-[var(--success)]">${fmt(o.primary_ann_yield_pct, 1)}%</td>
+          <td class="py-2 px-2 text-right font-bold ${rr >= 1.0 ? 'text-[var(--primary)]' : rr >= 0.4 ? 'text-[var(--success)]' : 'text-[var(--warning)]'}">${fmt(rr, 2)}x</td>
+          <td class="py-2 px-2 text-right font-bold ${ev > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${ev >= 0 ? '+' : ''}$${fmt(ev, 0)}</td>
           <td class="py-2 px-2 text-right">${fmt(o.primary_pop, 1)}%</td>
           <td class="py-2 px-2 text-center font-sans">${o.earnings_before_exp ? '<span class="text-[var(--error)] font-bold">有地雷</span>' : '<span class="text-[var(--success)]">安全</span>'}</td>`;
         tr.addEventListener("click", () => {

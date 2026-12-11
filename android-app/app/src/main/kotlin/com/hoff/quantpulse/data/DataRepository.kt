@@ -161,7 +161,8 @@ class DataRepository(private val context: Context) {
           if (flags != null) {
             for (j in 0 until flags.length()) {
               val f = flags.optString(j)
-              if (f.contains("earnings") || f.contains("event")) {
+              val fl = f.lowercase()
+              if (fl.contains("earnings") || fl.contains("event")) {
                 warnings.add("$sym 事件提醒 ($f)")
                 break
               }
