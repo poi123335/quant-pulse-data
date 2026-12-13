@@ -1,5 +1,5 @@
 {
-  "project_name": "Institutional Quant Research Pipeline",
+  "project_name": "Institutional Quant & Vol Desk v4",
   "timezone": "Asia/Hong_Kong",
   "paths": {
     "db_path": "data/quant_data.db",
@@ -12,11 +12,18 @@
   },
   "data_collection": {
     "history_days": 1100,
+    "macro_benchmarks": [
+      {"symbol": "SPY", "market": "BENCHMARK", "yfinance_ticker": "SPY", "name": "S&P 500 ETF"},
+      {"symbol": "QQQ", "market": "BENCHMARK", "yfinance_ticker": "QQQ", "name": "Nasdaq 100 ETF"},
+      {"symbol": "VIX", "market": "BENCHMARK", "yfinance_ticker": "^VIX", "name": "CBOE Volatility Index"},
+      {"symbol": "TNX", "market": "BENCHMARK", "yfinance_ticker": "^TNX", "name": "US 10Y Treasury Yield"},
+      {"symbol": "2800.HK", "market": "BENCHMARK", "yfinance_ticker": "2800.HK", "name": "Tracker Fund of HK"}
+    ],
     "yfinance": {
       "enabled": true,
       "auto_adjust": true,
       "hk_fallback_when_futu_unavailable": true,
-      "fundamental_workers": 6
+      "fundamental_workers": 8
     },
     "futu_openapi": {
       "enabled": true,
@@ -27,48 +34,61 @@
     }
   },
   "screening": {
-    "market_cap_min": 1000000000,
+    "model_version": "v4_cross_sectional_residual_qarp",
+    "market_cap_min": 2000000000,
     "market_cap_max": 10000000000000,
-    "market_cap_unit_note": "10億 (1e9) to 100,000億 (1e13) in local listing currency (USD/HKD)",
     "ma_short": 50,
     "ma_mid": 150,
     "ma_long": 200,
-    "require_close_gt_ma50": true,
-    "require_ma50_gt_ma150": true,
-    "require_ma150_gt_ma200": true,
-    "require_ma200_uptrend": false,
-    "require_near_52w_high": true,
-    "max_pct_below_52w_high": 25.0,
-    "require_above_52w_low": false,
-    "min_pct_above_52w_low": 25.0,
+    "alpha_pass_percentile": 72.0,
+    "alpha_watch_percentile": 55.0,
+    "max_overextension_above_ma50_pct": 16.0,
+    "max_rsi_for_new_long": 74.0,
+    "earnings_embargo_days": 5,
+    "factor_weights": {
+      "residual_momentum": 0.35,
+      "quality_qarp": 0.25,
+      "pullback_structure": 0.25,
+      "vol_contraction_liquidity": 0.15
+    },
     "liquidity_filter": {
       "avg_turnover_window_days": 20,
-      "min_avg_daily_turnover_usd": 20000000,
-      "min_avg_daily_turnover_hkd": 50000000
+      "min_avg_daily_turnover_usd": 50000000,
+      "min_avg_daily_turnover_hkd": 100000000
     }
   },
+  "portfolio": {
+    "reference_capital_usd": 100000.0,
+    "target_annual_vol": 0.14,
+    "max_positions": 12,
+    "max_single_weight": 0.12,
+    "max_sector_weight": 0.25,
+    "max_pairwise_corr": 0.78,
+    "rebalance_frequency_days": 10,
+    "chandelier_atr_mult": 2.8
+  },
   "backtest": {
-    "strategy_version": "v2_trend_slope_buffered",
+    "strategy_version": "v4_walkforward_risk_parity",
     "lookback_trading_days": 504,
     "initial_capital": 100000.0,
     "commission_rate": 0.001,
     "slippage_rate": 0.0005,
-    "risk_free_rate_annual": 0.04,
+    "risk_free_rate_annual": 0.042,
     "atr_period": 14,
-    "require_ma50_rising": true,
-    "ma50_slope_lookback": 10,
-    "require_ma200_rising": true,
-    "ma200_slope_lookback": 20,
-    "require_near_52w_high": true,
-    "max_pct_below_52w_high": 25.0,
-    "require_above_52w_low": false,
-    "min_pct_above_52w_low": 25.0,
-    "stop_loss_atr_multiplier": 3.0,
-    "ma50_exit_buffer_atr": 1.0,
+    "stop_loss_atr_multiplier": 2.8,
+    "ma50_exit_buffer_atr": 0.8,
     "use_fixed_take_profit_cap": false,
     "take_profit_rr_ratio": 2.5,
     "reentry_cooldown_days": 5,
-    "exit_below_ma": 50,
     "max_holding_days": 180
+  },
+  "options": {
+    "model_version": "v4_vol_desk_empirical_fattail",
+    "scan_all_us_watchlist": true,
+    "max_csp_underlying_price": 120.0,
+    "max_leg_spread_pct": 12.0,
+    "min_leg_open_interest": 100,
+    "slippage_spread_fraction": 0.15,
+    "commission_per_leg_usd": 0.65
   }
 }

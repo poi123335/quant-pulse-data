@@ -87,7 +87,37 @@ def collect_market_data(
     us_items = [w for w in watchlist if w["market"].upper() == "US"]
     hk_items = [w for w in watchlist if w["market"].upper() == "HK"]
 
-    summary: dict[str, Any] = {"collected": [], "errors": [], "orderbooks": []}
+    summary: dict[str, Any] = {"collected": [], "benchmarks": [], "errors": [], "orderbooks": []}
+
+    # 0) Macro & Market Regime Benchmarks (SPY, QQQ, ^VIX, ^TNX, 2800.HK)
+    bench_items = dc_cfg.get(
+        "macro_benchmarks",
+        [
+            {"symbol": "SPY", "market": "BENCHMARK", "yfinance_ticker": "SPY"},
+            {"symbol": "QQQ", "market": "BENCHMARK", "yfinance_ticker": "QQQ"},
+            {"symbol": "VIX", "market": "BENCHMARK", "yfinance_ticker": "^VIX"},
+            {"symbol": "TNX", "market": "BENCHMARK", "yfinance_ticker": "^TNX"},
+            {"symbol": "2800.HK", "market": "BENCHMARK", "yfinance_ticker": "2800.HK"},
+        ],
+    )
+    if bench_items:
+        bench_tickers = [b.get("yfinance_ticker") or b["symbol"] for b in bench_items]
+        bench_map = yf_collector.fetch_ohlcv_batch(bench_tickers)
+        for b in bench_items:
+            bsym = b["symbol"]
+            btk = b.get("yfinance_ticker") or bsym
+            bdf = bench_map.get(btk)
+            if bdf is None or bdf.empty:
+                try:
+                    bdf = yf_collector.fetch_ohlcv(btk)
+                except Exception as exc:
+                    summary["errors"].append({"symbol": bsym, "market": "BENCHMARK", "error": str(exc)})
+                    continue
+            try:
+                bbars = storage.upsert_ohlcv(bsym, "BENCHMARK", bdf, source="yfinance_benchmark")
+                summary["benchmarks"].append({"symbol": bsym, "ticker": btk, "bars": bbars})
+            except Exception as exc:
+                summary["errors"].append({"symbol": bsym, "market": "BENCHMARK", "error": str(exc)})
 
     # 1) US stocks via fast batch yfinance
     _collect_via_yfinance_batch(us_items, yf_collector, storage, "yfinance", summary)

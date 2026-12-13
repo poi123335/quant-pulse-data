@@ -13,3 +13,9 @@ android-app/.kotlin/
 android-app/build/
 android-app/app/build/
 android-app/local.properties
+data/backtest/backtest_20*
+data/screening/*_20*
+data/options/*_20*
+data/catalysts/*_20*
+reports/dashboard_20*.html
+reports/dashboard_data_20*.json

@@ -100,7 +100,7 @@ class DataRepository(private val context: Context) {
     private const val KEY_LAST_NOTIFIED_DATE = "last_notified_date"
 
     const val DEFAULT_PLACEHOLDER_URL =
-      "https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO>/main/reports/dashboard_data_latest.json"
+      "https://raw.githubusercontent.com/poi123335/quant-pulse-data/main/reports/dashboard_data_latest.json"
 
     fun normalizeGitHubUrl(url: String): String {
       var u = url.trim()

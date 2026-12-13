@@ -1,0 +1,85 @@
+name: US Pre-Market Institutional QuantPulse v4 Sync
+
+on:
+  schedule:
+    # 08:30 AM America/New_York during EDT (UTC-4) and EST (UTC-5)
+    - cron: "30 12 * * 1-5"
+    - cron: "30 13 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  quant-v4-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check exact 08:30 America/New_York hour (DST-aware)
+        id: tz_check
+        run: |
+          python3 - << 'EOF'
+          import os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          ny_now = datetime.now(ZoneInfo("America/New_York"))
+          should_run = (event != "schedule") or (ny_now.hour == 8)
+          print(f"Event={event}, NY_Time={ny_now.isoformat()}, should_run={should_run}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"run={'true' if should_run else 'false'}\n")
+              fh.write(f"run_date={ny_now.strftime('%Y-%m-%d')}\n")
+          EOF
+
+      - name: Checkout repository
+        if: steps.tz_check.outputs.run == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        if: steps.tz_check.outputs.run == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install quantitative dependencies
+        if: steps.tz_check.outputs.run == 'true'
+        run: pip install --upgrade pip && pip install "pandas>=2.0.0" "numpy>=1.24.0" "yfinance>=0.2.40" "requests>=2.31.0"
+
+      - name: Stage 1 - Collect 70 US/HK Equities & 5 Macro Regime Benchmarks
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/collectors/run_collect.py --markets US HK --no-futu
+
+      - name: Stage 2 - Run Cross-Sectional Residual Momentum & QARP Factor Model
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/screener/trend_screener.py --universe watchlist --markets US HK --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Stage 3 - Run Walk-Forward Portfolio Backtest & Risk-Parity Allocator
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/backtest/engine.py --all-watchlist --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Stage 4 - Scan All 60 US Option Chains (Slippage-Net + Empirical Fat-Tail EV)
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/options/premium_scanner.py --all-us --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Stage 5 - Auto-Synthesize Corporate Earnings/Dividend & Macro Catalysts
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/collectors/auto_catalysts.py --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Stage 6 - Build Institutional v4 HTML & Mobile Live JSON Payload
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/dashboard/build_dashboard.py --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Commit & Push Lightweight Live JSON/HTML for QuantPulse Android App
+        if: steps.tz_check.outputs.run == 'true'
+        run: |
+          git config user.name "QuantPulse-v4-Bot"
+          git config user.email "quantpulse-bot@users.noreply.github.com"
+          git add reports/dashboard_data_latest.json reports/dashboard_latest.html
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(v4-cloud): automated pre-market QuantPulse sync (${{ steps.tz_check.outputs.run_date }})"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No changes in dashboard_data_latest.json."
+          fi

@@ -1,26 +1,26 @@
-"""Institutional Options Strategy Scanner v3 (30-45 DTE):
-Combines local SQLite OHLCV (HV20/HV60/HV Rank/ATR14), Stage 2 S4 Multi-Factor & S5 Dip Radar,
-2Y backtest metrics, and live yfinance option chains to construct EV-positive, risk-proportioned strategies:
-- Bull Call Debit Spread (BCS)  [Positive-Skew: Max Profit > Max Loss, deployed when IV is cheap (VRP < 1.05)]
-- Cash-Secured Put (CSP / Wheel) [Discounted equity entry at support / oversold dip when IV is rich]
-- Bull Put Credit Spread (PCS)   [Strict >=28% credit-to-width & +EV guardrail when VRP >= 1.05]
-- Iron Condor (IC)               [Strict >=30% credit-to-width, exact BS profit-range POP & +EV guardrail]
-- Covered Call (CC)              [Equity yield overlay]
+"""Institutional Volatility Desk Options Engine v4 (30-45 DTE):
+Upgrades retail mid-price single-metric scanning to institutional Vol Desk execution standards across ALL 60 US equities:
 
-Key v3 Risk-Reward Fixes:
-1. Eliminates 'picking up pennies in front of a steamroller' (negative-EV / 5:1 risk-reward spreads).
-2. Auto-switches to Bull Call Debit Spreads (Max Profit > Max Loss) when VRP < 1.05 (cheap implied volatility).
-3. Replaces 2x credit stop-loss with institutional 50% TP / 1.0x Credit SL (or +75% TP / -50% SL for Debits).
+1. Execution-Realistic Fill Pricing & Bid-Ask Microstructure Gate:
+   - Rejects illiquid chains (`spread_pct > max_leg_spread_pct` or low Open Interest).
+   - Prices sell legs at `Mid - 15% * Spread` and buy legs at `Mid + 15% * Spread`, deducting round-trip per-leg commissions.
+2. Yang-Zhang OHLC Forecast Volatility & Skew-Aware VRP:
+   - Compares leg-specific Implied Volatility against `YZ_Forecast = 0.60 * YZ20 + 0.40 * YZ60` and measures 25-Delta Put-Call Skew.
+3. 3-Year Empirical Fat-Tail Bootstrap POP (`emp_pop`) vs Black-Scholes (`bs_pop`):
+   - Evaluates ~720 historical `DTE`-trading-day rolling return paths per stock to penalize fat-tail crash risk that Gaussian BS misses.
+   - Computes Net Execution EV (`managed_ev_1c`) from `conservative_pop = min(bs_pop, 0.55 * bs_pop + 0.45 * emp_pop)`.
+4. Full 60-Stock US Coverage + Ex-Dividend Early Assignment & Earnings Embargo Guards:
+   - Unlocks tight-spread defined-risk Vertical Spreads (`Bull Call Debit`, `Bull Put Credit`, `Iron Condor`) on all 60 liquid US leaders,
+     while automatically restricting `Cash-Secured Put (Wheel)` recommendations to practical underlying prices (`<= $120`).
 """
 from __future__ import annotations
 
 import argparse
-import json
-import math
-import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+import math
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -30,11 +30,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config_loader import load_settings, resolve_path
+from src.config_loader import load_settings, load_watchlist, resolve_path
+from src.regime.macro_regime import evaluate_live_macro_regime, yang_zhang_vol_series
 from src.storage.db import QuantStorage
 from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, retry_call, safe_read_csv, safe_read_json
 
-LOG = get_logger("options.scanner")
+LOG = get_logger("options.v4_voldesk")
 
 
 def _norm_cdf(x: float) -> float:
@@ -46,7 +47,6 @@ def _norm_pdf(x: float) -> float:
 
 
 def bs_prob_above(spot: float, level: float, t_years: float, iv: float, r: float = 0.042) -> float:
-    """Black-Scholes risk-neutral probability Prob(S_T > level) in percent [0, 100]."""
     if spot <= 0 or level <= 0 or t_years <= 0 or iv <= 0.01:
         return 50.0
     vol_sqrt_t = iv * math.sqrt(t_years)
@@ -55,7 +55,6 @@ def bs_prob_above(spot: float, level: float, t_years: float, iv: float, r: float
 
 
 def bs_greeks(spot: float, strike: float, t_years: float, iv: float, r: float = 0.042, opt_type: str = "put") -> dict[str, float]:
-    """Computes Black-Scholes Delta, daily Theta, and OTM Probability of Profit."""
     if spot <= 0 or strike <= 0 or t_years <= 0 or iv <= 0.01:
         return {"delta": 0.0, "theta_day": 0.0, "pop": 50.0}
     vol_sqrt_t = iv * math.sqrt(t_years)
@@ -64,11 +63,11 @@ def bs_greeks(spot: float, strike: float, t_years: float, iv: float, r: float = 
     if opt_type == "put":
         delta = _norm_cdf(d1) - 1.0
         theta_ann = -(spot * _norm_pdf(d1) * iv) / (2.0 * math.sqrt(t_years)) + r * strike * math.exp(-r * t_years) * _norm_cdf(-d2)
-        pop = _norm_cdf(d2) * 100.0  # Prob(S_T > K)
+        pop = _norm_cdf(d2) * 100.0
     else:
         delta = _norm_cdf(d1)
         theta_ann = -(spot * _norm_pdf(d1) * iv) / (2.0 * math.sqrt(t_years)) - r * strike * math.exp(-r * t_years) * _norm_cdf(d2)
-        pop = _norm_cdf(-d2) * 100.0  # Prob(S_T < K)
+        pop = _norm_cdf(-d2) * 100.0
     return {
         "delta": round(delta, 3),
         "theta_day": round(theta_ann / 365.0, 4),
@@ -76,43 +75,77 @@ def bs_greeks(spot: float, strike: float, t_years: float, iv: float, r: float = 
     }
 
 
-def compute_hv_stats(ohlcv: pd.DataFrame) -> dict[str, float]:
+def compute_vol_and_empirical_dist(ohlcv: pd.DataFrame) -> dict[str, Any]:
+    """Computes Yang-Zhang OHLC Forecast Volatility (YZ20/YZ60), HV Rank, ATR14, and log-close array for Empirical Fat-Tail Bootstrap."""
     df = ohlcv.sort_values("trade_date").copy()
-    log_ret = np.log(df["close"] / df["close"].shift(1)).dropna()
-    hv20_series = log_ret.rolling(20).std() * math.sqrt(252.0)
-    hv60_series = log_ret.rolling(60).std() * math.sqrt(252.0)
-    hv20 = float(hv20_series.iloc[-1]) if not hv20_series.dropna().empty else 0.30
-    hv60 = float(hv60_series.iloc[-1]) if not hv60_series.dropna().empty else 0.30
+    c = df["close"].astype(float).reset_index(drop=True)
+    h = df["high"].astype(float).reset_index(drop=True)
+    l = df["low"].astype(float).reset_index(drop=True)
 
-    prev_c = df["close"].shift(1)
-    tr = pd.concat(
-        [
-            (df["high"] - df["low"]),
-            (df["high"] - prev_c).abs(),
-            (df["low"] - prev_c).abs(),
-        ],
-        axis=1,
-    ).max(axis=1)
-    atr14 = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 and pd.notna(tr.rolling(14).mean().iloc[-1]) else float(df["close"].iloc[-1] * 0.03)
+    yz20_s = yang_zhang_vol_series(df, 20)
+    yz60_s = yang_zhang_vol_series(df, 60)
+    yz20 = float(yz20_s.iloc[-1]) if not yz20_s.dropna().empty else 0.28
+    yz60 = float(yz60_s.iloc[-1]) if not yz60_s.dropna().empty else 0.28
+    if not np.isfinite(yz20) or yz20 <= 0.01:
+        yz20 = 0.28
+    if not np.isfinite(yz60) or yz60 <= 0.01:
+        yz60 = yz20
+    yz_forecast = 0.60 * yz20 + 0.40 * yz60
 
-    tail_1y = hv20_series.dropna().tail(252)
-    if len(tail_1y) > 20 and (tail_1y.max() - tail_1y.min()) > 1e-6:
-        hv_rank = float(((hv20 - tail_1y.min()) / (tail_1y.max() - tail_1y.min())) * 100.0)
+    prev_c = c.shift(1)
+    tr = pd.concat([(h - l), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    atr14 = float(tr.rolling(14).mean().iloc[-1]) if len(df) >= 15 and pd.notna(tr.rolling(14).mean().iloc[-1]) else float(c.iloc[-1] * 0.03)
+
+    tail_1y = yz20_s.dropna().tail(252)
+    if len(tail_1y) > 20 and float(tail_1y.max() - tail_1y.min()) > 1e-6:
+        hv_rank = float(((yz20 - float(tail_1y.min())) / float(tail_1y.max() - tail_1y.min())) * 100.0)
     else:
         hv_rank = 50.0
+
+    log_prices = np.log(c.clip(lower=1e-4).values)
     return {
-        "hv20": round(hv20 * 100.0, 1),
-        "hv60": round(hv60 * 100.0, 1),
+        "hv20": round(yz20 * 100.0, 1),
+        "hv60": round(yz60 * 100.0, 1),
+        "yz_forecast": round(yz_forecast * 100.0, 1),
         "hv_rank": round(hv_rank, 1),
         "atr14": round(atr14, 2),
+        "log_prices": log_prices,
     }
+
+
+def empirical_prob_above(spot: float, level: float, dte: int, log_prices: np.ndarray) -> float:
+    """Computes non-parametric historical fat-tail probability Prob(S_T > level) from real ~3-year rolling DTE returns."""
+    h_bars = max(8, int(round(dte * 252.0 / 365.0)))
+    if spot <= 0 or level <= 0 or len(log_prices) <= h_bars + 30:
+        return 50.0
+    rolling_log_rets = log_prices[h_bars:] - log_prices[:-h_bars]
+    req_log_ret = math.log(level / spot)
+    prob = float(np.mean(rolling_log_rets > req_log_ret)) * 100.0
+    return round(prob, 1)
+
+
+def empirical_prob_between(spot: float, low_lvl: float, high_lvl: float, dte: int, log_prices: np.ndarray) -> float:
+    """Computes non-parametric historical fat-tail probability Prob(low_lvl < S_T < high_lvl)."""
+    h_bars = max(8, int(round(dte * 252.0 / 365.0)))
+    if spot <= 0 or low_lvl <= 0 or high_lvl <= low_lvl or len(log_prices) <= h_bars + 30:
+        return 45.0
+    rolling_log_rets = log_prices[h_bars:] - log_prices[:-h_bars]
+    lo_r = math.log(low_lvl / spot)
+    hi_r = math.log(high_lvl / spot)
+    prob = float(np.mean((rolling_log_rets > lo_r) & (rolling_log_rets < hi_r))) * 100.0
+    return round(prob, 1)
+
+
+def _conservative_pop(bs_pop: float, emp_pop: float) -> float:
+    """Penalizes Gaussian BS POP whenever empirical fat-tail history shows greater tail-breach frequency."""
+    return round(min(bs_pop, 0.55 * bs_pop + 0.45 * emp_pop), 1)
 
 
 def _is_third_friday(dt: datetime) -> bool:
     return dt.weekday() == 4 and 15 <= dt.day <= 21
 
 
-def _pick_expiry(expirations: tuple[str, ...], today: datetime, min_dte: int = 25, max_dte: int = 55, ideal_dte: int = 42) -> tuple[str, int] | None:
+def _pick_expiry(expirations: tuple[str, ...], today: datetime, min_dte: int = 24, max_dte: int = 54, ideal_dte: int = 38) -> tuple[str, int] | None:
     monthly_best = None
     monthly_dist = 9999
     weekly_best = None
@@ -125,7 +158,7 @@ def _pick_expiry(expirations: tuple[str, ...], today: datetime, min_dte: int = 2
         except ValueError:
             continue
         dte = (dt - today).days
-        if dte < 14:
+        if dte < 16:
             continue
         dist = abs(dte - ideal_dte)
         if min_dte <= dte <= max_dte:
@@ -141,17 +174,53 @@ def _pick_expiry(expirations: tuple[str, ...], today: datetime, min_dte: int = 2
     return monthly_best or weekly_best or fallback
 
 
-def _option_mid(row: pd.Series) -> float:
+def _extract_quote(
+    row: pd.Series,
+    slip_frac: float = 0.15,
+    max_spread_pct: float = 14.0,
+    min_oi: int = 80,
+) -> dict[str, float] | None:
+    """Institutional microstructure quote extractor: enforces live Bid/Ask & Open Interest and computes execution-realistic fills."""
     bid = float(row.get("bid", 0) or 0)
     ask = float(row.get("ask", 0) or 0)
-    last = float(row.get("lastPrice", 0) or 0)
-    if bid > 0 and ask > 0 and ask >= bid:
-        if (ask - bid) <= max(0.50, bid * 0.60):
-            return round((bid + ask) / 2.0, 2)
-        return round(bid + (ask - bid) * 0.25, 2)
-    if bid > 0:
-        return round(bid, 2)
-    return round(last, 2) if (int(row.get("openInterest") or 0) >= 50 and last > 0) else 0.0
+    oi = int(row["openInterest"]) if pd.notna(row.get("openInterest")) else 0
+    vol = int(row["volume"]) if pd.notna(row.get("volume")) else 0
+
+    if bid <= 0 or ask <= 0 or ask < bid:
+        # Weekend / off-hours fallback ONLY if open interest is deep and lastPrice is clean
+        last = float(row.get("lastPrice", 0) or 0)
+        if oi >= max(200, min_oi * 2) and last >= 0.08:
+            est_sp = max(0.02, round(last * 0.06, 2))
+            bid = round(max(0.01, last - 0.5 * est_sp), 2)
+            ask = round(last + 0.5 * est_sp, 2)
+        else:
+            return None
+
+    if oi < min_oi and vol < min_oi:
+        return None
+
+    mid = 0.5 * (bid + ask)
+    if mid < 0.05:
+        return None
+    spread = ask - bid
+    spread_pct = (spread / mid) * 100.0
+
+    # Allow tiny absolute penny spreads ($0.05-$0.08) on inexpensive options; otherwise enforce strict percentage cap
+    if spread > 0.08 and spread_pct > max_spread_pct:
+        return None
+
+    sell_fill = round(max(bid, mid - slip_frac * spread), 2)
+    buy_fill = round(min(ask, mid + slip_frac * spread), 2)
+    return {
+        "bid": round(bid, 2),
+        "ask": round(ask, 2),
+        "mid": round(mid, 2),
+        "sell_fill": sell_fill,
+        "buy_fill": buy_fill,
+        "spread_pct": round(spread_pct, 1),
+        "oi": oi,
+        "vol": vol,
+    }
 
 
 def _pick_by_delta(
@@ -162,17 +231,17 @@ def _pick_by_delta(
     opt_type: str,
     hv_fallback: float,
     allow_itm: bool = False,
+    slip_frac: float = 0.15,
+    max_spread_pct: float = 14.0,
+    min_oi: int = 80,
 ) -> dict[str, Any] | None:
     if df is None or df.empty:
         return None
     work = df.copy()
     if not allow_itm:
-        if opt_type == "put":
-            work = work[work["strike"] <= spot * 1.01]
-        else:
-            work = work[work["strike"] >= spot * 0.99]
+        work = work[work["strike"] <= spot * 1.01] if opt_type == "put" else work[work["strike"] >= spot * 0.99]
     else:
-        work = work[(work["strike"] >= spot * 0.80) & (work["strike"] <= spot * 1.25)]
+        work = work[(work["strike"] >= spot * 0.82) & (work["strike"] <= spot * 1.20)]
     if work.empty:
         return None
 
@@ -180,15 +249,12 @@ def _pick_by_delta(
     best_info: dict[str, Any] | None = None
 
     for _, row in work.iterrows():
-        strike = float(row["strike"])
-        mid = _option_mid(row)
-        bid = float(row.get("bid", 0) or 0)
-        ask = float(row.get("ask", 0) or 0)
-        oi = int(row["openInterest"]) if pd.notna(row.get("openInterest")) else 0
-        if mid <= 0.05 or (bid <= 0 and oi < 50):
+        q = _extract_quote(row, slip_frac=slip_frac, max_spread_pct=max_spread_pct, min_oi=min_oi)
+        if not q:
             continue
+        strike = float(row["strike"])
         iv = float(row.get("impliedVolatility", 0) or 0)
-        if iv < 0.12 or iv > 2.5:
+        if iv < 0.10 or iv > 2.50:
             iv = hv_fallback
         g = bs_greeks(spot, strike, t_years, iv, opt_type=opt_type)
         diff = abs(abs(g["delta"]) - target_abs_delta)
@@ -196,15 +262,11 @@ def _pick_by_delta(
             best_diff = diff
             best_info = {
                 "strike": strike,
-                "bid": round(bid, 2),
-                "ask": round(ask, 2),
-                "mid": mid,
+                **q,
                 "iv_pct": round(iv * 100.0, 1),
                 "delta": g["delta"],
                 "theta_day": g["theta_day"],
                 "pop": g["pop"],
-                "oi": oi,
-                "vol": int(row["volume"]) if pd.notna(row.get("volume")) else 0,
                 "contract": str(row.get("contractSymbol", "")),
             }
     return best_info
@@ -217,12 +279,23 @@ def _pick_wing(
     t_years: float,
     opt_type: str,
     hv_fallback: float,
-    width_frac: float = 0.08,
+    width_frac: float = 0.06,
+    slip_frac: float = 0.15,
+    max_spread_pct: float = 30.0,
 ) -> dict[str, Any] | None:
-    """Picks a protective wing with tighter institutional width (~6-10% of spot) to improve credit-to-width."""
+    """Dynamically scales institutional wing width across $12 to $1,500 stocks ($1, $2.5, $5, $10, $20, $50)."""
     if df is None or df.empty:
         return None
-    desired_width = max(1.0, min(10.0, round((spot * width_frac) * 2.0) / 2.0))
+    raw_w = spot * width_frac
+    if spot < 35:
+        desired_width = max(1.0, round(raw_w * 2.0) / 2.0)
+    elif spot < 150:
+        desired_width = max(2.5, round(raw_w / 2.5) * 2.5)
+    elif spot < 750:
+        desired_width = max(5.0, min(35.0, round(raw_w / 5.0) * 5.0))
+    else:
+        desired_width = max(20.0, min(80.0, round(raw_w / 10.0) * 10.0))
+
     target_strike = short_strike - desired_width if opt_type == "put" else short_strike + desired_width
     work = df[df["strike"] < short_strike] if opt_type == "put" else df[df["strike"] > short_strike]
     if work.empty:
@@ -230,52 +303,51 @@ def _pick_wing(
 
     best_info = None
     best_dist = 9999.0
+    max_allowed_w = max(10.0, spot * 0.14)
+
     for _, row in work.iterrows():
         strike = float(row["strike"])
         width = abs(strike - short_strike)
-        if width < 1.0 or width > max(10.0, spot * 0.20):
+        if width < 1.0 or width > max_allowed_w:
             continue
-        mid = _option_mid(row)
-        bid = float(row.get("bid", 0) or 0)
-        ask = float(row.get("ask", 0) or 0)
-        oi = int(row["openInterest"]) if pd.notna(row.get("openInterest")) else 0
-        if mid <= 0.01 and ask <= 0.02:
+        q = _extract_quote(row, slip_frac=slip_frac, max_spread_pct=max_spread_pct, min_oi=20)
+        if not q:
             continue
-        if mid <= 0.01 and ask > 0:
-            mid = round(ask, 2)
         dist = abs(strike - target_strike)
         if dist < best_dist:
             best_dist = dist
             iv = float(row.get("impliedVolatility", 0) or 0)
-            if iv < 0.12 or iv > 2.5:
+            if iv < 0.10 or iv > 2.50:
                 iv = hv_fallback
             g = bs_greeks(spot, strike, t_years, iv, opt_type=opt_type)
             best_info = {
                 "strike": strike,
-                "bid": round(bid, 2),
-                "ask": round(ask, 2),
-                "mid": mid,
+                **q,
                 "iv_pct": round(iv * 100.0, 1),
                 "delta": g["delta"],
                 "theta_day": g["theta_day"],
                 "pop": g["pop"],
-                "oi": oi,
-                "vol": int(row["volume"]) if pd.notna(row.get("volume")) else 0,
                 "contract": str(row.get("contractSymbol", "")),
             }
     return best_info
 
 
-def _credit_ev(credit_1c: float, max_risk_1c: float, pop_be: float) -> dict[str, float]:
-    """Computes Reward:Risk, breakeven win rate, and managed EV (50% TP / 1.0x Credit SL)."""
-    rr = round(credit_1c / max_risk_1c, 2) if max_risk_1c > 0 else 0.0
-    be_wr = round((max_risk_1c / (credit_1c + max_risk_1c)) * 100.0, 1) if (credit_1c + max_risk_1c) > 0 else 50.0
-    tp_1c = round(credit_1c * 0.50, 1)
-    sl_1c = round(min(credit_1c * 1.00, max_risk_1c), 1)
-    # Empirical probability of hitting 50% TP before 1.0x SL is modestly higher than expiration POP
-    p_win_managed = min(0.88, max(0.30, (pop_be + 6.0) / 100.0))
+def _credit_net_ev(
+    exec_credit_1c: float,
+    max_risk_1c: float,
+    cons_pop: float,
+    num_legs: int,
+    comm_per_leg: float = 0.65,
+) -> dict[str, float]:
+    """Computes slippage-and-commission-net Reward:Risk and Managed EV (50% TP / 1.0x Credit SL)."""
+    rt_comm = round(num_legs * comm_per_leg * 2.0, 2)
+    rr = round(exec_credit_1c / max_risk_1c, 2) if max_risk_1c > 0 else 0.0
+    be_wr = round((max_risk_1c / (exec_credit_1c + max_risk_1c)) * 100.0, 1) if (exec_credit_1c + max_risk_1c) > 0 else 50.0
+    tp_1c = round(max(1.0, exec_credit_1c * 0.50 - rt_comm), 1)
+    sl_1c = round(min(exec_credit_1c * 1.00 + rt_comm, max_risk_1c), 1)
+    p_win_managed = min(0.86, max(0.25, (cons_pop + 4.5) / 100.0))
     ev_managed = round(p_win_managed * tp_1c - (1.0 - p_win_managed) * sl_1c, 1)
-    ev_expiry = round((pop_be / 100.0) * credit_1c - (1.0 - pop_be / 100.0) * max_risk_1c, 1)
+    ev_expiry = round((cons_pop / 100.0) * (exec_credit_1c - 0.5 * rt_comm) - (1.0 - cons_pop / 100.0) * max_risk_1c, 1)
     return {
         "reward_risk_ratio": rr,
         "breakeven_win_rate": be_wr,
@@ -283,6 +355,7 @@ def _credit_ev(credit_1c: float, max_risk_1c: float, pop_be: float) -> dict[str,
         "managed_sl_1c": sl_1c,
         "managed_ev_1c": ev_managed,
         "expiry_ev_1c": ev_expiry,
+        "roundtrip_comm_1c": rt_comm,
     }
 
 
@@ -292,56 +365,67 @@ def _build_bull_call_debit_spread(
     t_years: float,
     dte: int,
     hv_fallback: float,
+    log_prices: np.ndarray,
+    slip_frac: float,
+    max_spread_pct: float,
+    min_oi: int,
+    comm_per_leg: float,
 ) -> dict[str, Any] | None:
-    """Constructs an asymmetric positive-skew Bull Call Debit Spread (Max Profit > Max Loss, R:R >= 1.10x)."""
+    """Slippage-adjusted + Empirical Fat-Tail validated Bull Call Debit Spread (Max Profit > Max Loss)."""
     if calls is None or calls.empty:
         return None
     best: dict[str, Any] | None = None
     best_score = -9999.0
+    rt_comm = 2.0 * comm_per_leg * 2.0
 
-    # Try ATM/slightly-ITM long calls (55Δ, 50Δ, 45Δ) paired with OTM short calls (28Δ, 22Δ)
     for long_d in (0.55, 0.50, 0.45):
-        lc = _pick_by_delta(calls, spot, t_years, long_d, "call", hv_fallback, allow_itm=True)
+        lc = _pick_by_delta(
+            calls, spot, t_years, long_d, "call", hv_fallback,
+            allow_itm=True, slip_frac=slip_frac, max_spread_pct=max_spread_pct, min_oi=min_oi,
+        )
         if not lc:
             continue
-        for wf in (0.08, 0.12, 0.06):
-            sc = _pick_wing(calls, lc["strike"], spot, t_years, "call", hv_fallback, width_frac=wf)
+        for wf in (0.05, 0.07, 0.10):
+            sc = _pick_wing(calls, lc["strike"], spot, t_years, "call", hv_fallback, width_frac=wf, slip_frac=slip_frac)
             if not sc or sc["strike"] <= lc["strike"]:
                 continue
             width = round(sc["strike"] - lc["strike"], 2)
-            debit = round(lc["mid"] - sc["mid"], 2)
-            # Require debit between 22% and 47% of width -> guarantees Max Profit > Max Loss (R:R >= 1.13x)
-            if debit < max(0.15, width * 0.22) or debit > width * 0.47:
+            # Execution-realistic debit: BUY long call near ask, SELL short call near bid!
+            exec_debit = round(lc["buy_fill"] - sc["sell_fill"], 2)
+            if exec_debit < max(0.15, width * 0.22) or exec_debit > width * 0.47:
                 continue
-            max_profit = round(width - debit, 2)
-            if max_profit <= debit * 1.08:
+            max_profit = round(width - exec_debit, 2)
+            if max_profit <= exec_debit * 1.08:
                 continue
-            debit_1c = round(debit * 100.0, 2)
-            max_profit_1c = round(max_profit * 100.0, 2)
+
+            debit_1c = round(exec_debit * 100.0 + 0.5 * rt_comm, 2)
+            max_profit_1c = round(max_profit * 100.0 - 0.5 * rt_comm, 2)
             rr = round(max_profit_1c / debit_1c, 2)
-            be = round(lc["strike"] + debit, 2)
-            iv_eff = max(0.15, (lc["iv_pct"] + sc["iv_pct"]) / 200.0)
-            pop_be = bs_prob_above(spot, be, t_years, iv_eff)
-            if pop_be < 34.0:
+            be = round(lc["strike"] + exec_debit, 2)
+            iv_eff = max(0.14, (lc["iv_pct"] + sc["iv_pct"]) / 200.0)
+            bs_pop = bs_prob_above(spot, be, t_years, iv_eff)
+            emp_pop = empirical_prob_above(spot, be, dte, log_prices)
+            cons_pop = _conservative_pop(bs_pop, emp_pop)
+            if cons_pop < 35.0:
                 continue
-            # Institutional debit management: +75% of max profit TP / -50% debit SL
-            tp_1c = round(max_profit_1c * 0.75, 1)
-            sl_1c = round(debit_1c * 0.50, 1)
-            p_win_m = min(0.75, max(0.32, (pop_be + 4.0) / 100.0))
+
+            tp_1c = round(max_profit_1c * 0.75 - 0.5 * rt_comm, 1)
+            sl_1c = round(debit_1c * 0.50 + 0.5 * rt_comm, 1)
+            p_win_m = min(0.74, max(0.30, (cons_pop + 3.5) / 100.0))
             ev_m = round(p_win_m * tp_1c - (1.0 - p_win_m) * sl_1c, 1)
-            ev_exp = round((pop_be / 100.0) * max_profit_1c - (1.0 - pop_be / 100.0) * debit_1c, 1)
+            ev_exp = round((cons_pop / 100.0) * max_profit_1c - (1.0 - cons_pop / 100.0) * debit_1c, 1)
             roc = round((max_profit_1c / debit_1c) * 100.0, 1)
             ann = round(roc * (365.0 / dte), 1)
             be_wr = round((debit_1c / (max_profit_1c + debit_1c)) * 100.0, 1)
 
-            score = ev_m + rr * 15.0 + (pop_be - be_wr) * 2.0
+            score = ev_m + rr * 14.0 + (cons_pop - be_wr) * 1.8
             if score > best_score:
                 best_score = score
                 best = {
                     "long_strike": lc["strike"],
                     "short_strike": sc["strike"],
                     "width": width,
-                    "debit_per_share": debit,
+                    "debit_per_share": exec_debit,
                     "debit_1c": debit_1c,
                     "max_risk_1c": debit_1c,
                     "max_profit_1c": max_profit_1c,
@@ -349,7 +433,10 @@ def _build_bull_call_debit_spread(
                     "breakeven_win_rate": be_wr,
                     "roc_pct": roc,
                     "ann_yield_pct": ann,
-                    "pop": pop_be,
+                    "pop": cons_pop,
+                    "bs_pop": bs_pop,
+                    "emp_pop": emp_pop,
+                    "avg_spread_pct": round(0.5 * (lc["spread_pct"] + sc["spread_pct"]), 1),
                     "breakeven": be,
                     "managed_tp_1c": tp_1c,
                     "managed_sl_1c": sl_1c,
@@ -366,8 +453,10 @@ def scan_symbol_options(
     screen_row: dict[str, Any],
     bt_row: dict[str, Any],
     funda_row: dict[str, Any],
-    hv_stats: dict[str, float],
+    vol_stats: dict[str, Any],
     today: datetime,
+    us_regime: str,
+    opt_cfg: dict[str, Any],
 ) -> dict[str, Any]:
     import yfinance as yf  # type: ignore
 
@@ -376,20 +465,28 @@ def scan_symbol_options(
     ma200 = float(screen_row["ma200"])
     pct_ma50 = float(screen_row["pct_above_ma50"])
     passed = bool(screen_row["passed"])
+    alpha_pct = float(screen_row.get("alpha_percentile", 50.0)) if pd.notna(screen_row.get("alpha_percentile")) else 50.0
     mf_score = float(screen_row["mf_score"]) if pd.notna(screen_row.get("mf_score")) else 0.0
     dip_signal = str(screen_row.get("dip_signal") or "NONE")
     rsi14 = float(screen_row["rsi14"]) if pd.notna(screen_row.get("rsi14")) else 50.0
     sharpe_2y = float(bt_row.get("sharpe_ratio", 0.0))
     ret_2y = float(bt_row.get("total_return", 0.0))
-    max_dd = float(bt_row.get("max_drawdown", 0.0))
+
     next_earn = funda_row.get("next_earnings_date")
+    ex_div = funda_row.get("ex_dividend_date")
     div_yield = funda_row.get("dividend_yield")
+
+    max_csp_px = float(opt_cfg.get("max_csp_underlying_price", 120.0))
+    max_sp_pct = float(opt_cfg.get("max_leg_spread_pct", 12.0))
+    min_oi = int(opt_cfg.get("min_leg_open_interest", 100))
+    slip_frac = float(opt_cfg.get("slippage_spread_fraction", 0.15))
+    comm_leg = float(opt_cfg.get("commission_per_leg_usd", 0.65))
 
     tk = yf.Ticker(symbol)
     exps = retry_call(
         lambda: tuple(tk.options or ()),
         max_attempts=3,
-        base_delay=1.2,
+        base_delay=1.0,
         label=f"options.expirations:{symbol}",
         logger=LOG,
     )
@@ -402,72 +499,97 @@ def scan_symbol_options(
     chain = retry_call(
         lambda: tk.option_chain(expiry),
         max_attempts=3,
-        base_delay=1.2,
+        base_delay=1.0,
         label=f"options.chain:{symbol}:{expiry}",
         logger=LOG,
     )
-    hv_fallback = max(0.18, hv_stats["hv60"] / 100.0)
+    yz_forecast_pct = float(vol_stats["yz_forecast"])
+    hv_fallback = max(0.16, yz_forecast_pct / 100.0)
+    log_prices = vol_stats["log_prices"]
 
-    # Core legs for Wheel / Covered Call
-    short_put = _pick_by_delta(chain.puts, spot, t_years, 0.23, "put", hv_fallback)
-    short_call = _pick_by_delta(chain.calls, spot, t_years, 0.22, "call", hv_fallback)
+    short_put = _pick_by_delta(
+        chain.puts, spot, t_years, 0.23, "put", hv_fallback,
+        slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi,
+    )
+    short_call = _pick_by_delta(
+        chain.calls, spot, t_years, 0.22, "call", hv_fallback,
+        slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi,
+    )
 
     if not short_put:
-        return {"symbol": symbol, "status": "no_valid_put"}
+        return {"symbol": symbol, "status": "illiquid_or_wide_spread"}
 
-    # Check if earnings falls before expiration
+    exp_dt = datetime.strptime(expiry, "%Y-%m-%d")
     earnings_before_exp = False
     if next_earn and isinstance(next_earn, str) and len(next_earn) >= 10:
         try:
             ed_dt = datetime.strptime(next_earn[:10], "%Y-%m-%d")
-            exp_dt = datetime.strptime(expiry, "%Y-%m-%d")
             earnings_before_exp = today <= ed_dt <= exp_dt
         except ValueError:
             pass
 
+    ex_div_before_exp = False
+    if ex_div and isinstance(ex_div, str) and len(ex_div) >= 10:
+        try:
+            ex_dt = datetime.strptime(ex_div[:10], "%Y-%m-%d")
+            ex_div_before_exp = today <= ex_dt <= exp_dt
+        except ValueError:
+            pass
+
     iv_pct = short_put["iv_pct"]
-    vrp_ratio = round(iv_pct / max(10.0, hv_stats["hv20"]), 2)
-    high_vol = iv_pct >= 45.0 or abs(max_dd) >= 30.0
+    call_iv_pct = short_call["iv_pct"] if short_call else iv_pct
+    put_call_skew_pct = round(iv_pct - call_iv_pct, 1)
+    vrp_ratio = round(iv_pct / max(10.0, yz_forecast_pct), 2)
     iv_rich = vrp_ratio >= 1.05
     iv_cheap = vrp_ratio < 1.05
 
-    # 1) Cash-Secured Put (Wheel) — distinguish full assignment collateral vs practical 2x ATR stop risk
-    csp_credit_sh = short_put["mid"]
+    # 1) Cash-Secured Put (Wheel) — execution fill near Bid (`sell_fill`) + Empirical Fat-Tail POP
+    csp_credit_sh = short_put["sell_fill"]
     csp_credit_1c = round(csp_credit_sh * 100.0, 2)
     csp_collateral = round(short_put["strike"] * 100.0, 2)
     csp_roc = round((csp_credit_1c / csp_collateral) * 100.0, 2) if csp_collateral > 0 else 0.0
     csp_ann = round(csp_roc * (365.0 / dte), 1)
     csp_breakeven = round(short_put["strike"] - csp_credit_sh, 2)
     csp_buffer_pct = round(((spot - csp_breakeven) / spot) * 100.0, 1)
-    csp_pop_be = bs_prob_above(spot, csp_breakeven, t_years, max(0.15, iv_pct / 100.0))
-    csp_atr_risk_1c = round(max(csp_credit_1c * 1.5, hv_stats["atr14"] * 2.0 * 100.0), 2)
-    csp_ev = _credit_ev(csp_credit_1c, csp_atr_risk_1c, csp_pop_be)
+    csp_bs_pop = bs_prob_above(spot, csp_breakeven, t_years, max(0.14, iv_pct / 100.0))
+    csp_emp_pop = empirical_prob_above(spot, csp_breakeven, dte, log_prices)
+    csp_cons_pop = _conservative_pop(csp_bs_pop, csp_emp_pop)
+    csp_atr_risk_1c = round(max(csp_credit_1c * 1.5, vol_stats["atr14"] * 2.0 * 100.0), 2)
+    csp_ev = _credit_net_ev(csp_credit_1c, csp_atr_risk_1c, csp_cons_pop, num_legs=1, comm_per_leg=comm_leg)
 
-    # 2) Bull Put Credit Spread (PCS) — optimize for credit-to-width (>=25-33%) & Managed EV
+    # 2) Bull Put Credit Spread (PCS) — execution-slippage net credit + Empirical Fat-Tail POP
     pcs_data = None
     best_pcs_score = -9999.0
-    for sd in (0.25, 0.30, 0.22):
-        sp_cand = short_put if sd == 0.25 else _pick_by_delta(chain.puts, spot, t_years, sd, "put", hv_fallback)
+    for sd in (0.24, 0.28, 0.20):
+        sp_cand = short_put if sd == 0.24 else _pick_by_delta(
+            chain.puts, spot, t_years, sd, "put", hv_fallback,
+            slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi,
+        )
         if not sp_cand:
             continue
-        for wf in (0.07, 0.10, 0.05):
-            lp_cand = _pick_wing(chain.puts, sp_cand["strike"], spot, t_years, "put", hv_fallback, width_frac=wf)
+        for wf in (0.05, 0.07, 0.09):
+            lp_cand = _pick_wing(chain.puts, sp_cand["strike"], spot, t_years, "put", hv_fallback, width_frac=wf, slip_frac=slip_frac)
             if not lp_cand or sp_cand["strike"] <= lp_cand["strike"]:
                 continue
             width = round(sp_cand["strike"] - lp_cand["strike"], 2)
-            net_credit = round(sp_cand["mid"] - lp_cand["mid"], 2)
+            # Sell short put at sell_fill, Buy protective put at buy_fill!
+            net_credit = round(sp_cand["sell_fill"] - lp_cand["buy_fill"], 2)
             if net_credit < 0.15 or net_credit > width * 0.52:
                 continue
             ctw_pct = round((net_credit / width) * 100.0, 1)
-            if ctw_pct < 20.0:
+            if ctw_pct < 22.0:
                 continue
             credit_1c = round(net_credit * 100.0, 2)
             max_risk_1c = round(max(0.05, width - net_credit) * 100.0, 2)
             pcs_be = round(sp_cand["strike"] - net_credit, 2)
-            pop_be = bs_prob_above(spot, pcs_be, t_years, max(0.15, sp_cand["iv_pct"] / 100.0))
-            ev_m = _credit_ev(credit_1c, max_risk_1c, pop_be)
+            bs_pop = bs_prob_above(spot, pcs_be, t_years, max(0.14, sp_cand["iv_pct"] / 100.0))
+            emp_pop = empirical_prob_above(spot, pcs_be, dte, log_prices)
+            cons_pop = _conservative_pop(bs_pop, emp_pop)
+            if cons_pop < 54.0:
+                continue
+            ev_m = _credit_net_ev(credit_1c, max_risk_1c, cons_pop, num_legs=2, comm_per_leg=comm_leg)
             pcs_roc = round((credit_1c / max_risk_1c) * 100.0, 1)
-            sc_val = ev_m["managed_ev_1c"] + (ctw_pct - 25.0) * 1.5
+            sc_val = ev_m["managed_ev_1c"] + (ctw_pct - 25.0) * 1.4
             if sc_val > best_pcs_score:
                 best_pcs_score = sc_val
                 pcs_data = {
@@ -480,124 +602,157 @@ def scan_symbol_options(
                     "max_risk_1c": max_risk_1c,
                     "roc_pct": pcs_roc,
                     "ann_yield_pct": round(pcs_roc * (365.0 / dte), 1),
-                    "pop": pop_be,
+                    "pop": cons_pop,
+                    "bs_pop": bs_pop,
+                    "emp_pop": emp_pop,
+                    "avg_spread_pct": round(0.5 * (sp_cand["spread_pct"] + lp_cand["spread_pct"]), 1),
                     "breakeven": pcs_be,
                     **ev_m,
                 }
 
-    # 3) Iron Condor (IC) — exact Black-Scholes in-range POP & credit-to-width check
+    # 3) Iron Condor (IC) — 4-leg slippage deducted, BANS <52% POP lottery narrow condors!
     ic_data = None
-    if pcs_data and short_call:
-        long_call = _pick_wing(chain.calls, short_call["strike"], spot, t_years, "call", hv_fallback, width_frac=0.08)
-        if long_call and long_call["strike"] > short_call["strike"]:
-            call_width = round(long_call["strike"] - short_call["strike"], 2)
-            call_credit = round(short_call["mid"] - long_call["mid"], 2)
-            if 0.08 <= call_credit <= call_width * 0.50:
-                total_credit = round(pcs_data["credit_per_share"] + call_credit, 2)
-                max_wing = max(pcs_data["width"], call_width)
-                ctw_pct = round((total_credit / max_wing) * 100.0, 1)
-                if 24.0 <= ctw_pct <= 60.0:
-                    ic_credit_1c = round(total_credit * 100.0, 2)
-                    ic_max_risk = round(max(0.10, max_wing - total_credit) * 100.0, 2)
-                    ic_roc = round((ic_credit_1c / ic_max_risk) * 100.0, 1)
-                    put_be = round(pcs_data["short_strike"] - total_credit, 2)
-                    call_be = round(short_call["strike"] + total_credit, 2)
-                    iv_eff = max(0.15, (iv_pct + short_call["iv_pct"]) / 200.0)
-                    p_above_put = bs_prob_above(spot, put_be, t_years, iv_eff)
-                    p_above_call = bs_prob_above(spot, call_be, t_years, iv_eff)
-                    ic_pop = round(max(25.0, min(90.0, p_above_put - p_above_call)), 1)
-                    ev_ic = _credit_ev(ic_credit_1c, ic_max_risk, ic_pop)
-                    ic_data = {
-                        "put_short": pcs_data["short_strike"],
-                        "put_long": pcs_data["long_strike"],
-                        "call_short": short_call["strike"],
-                        "call_long": long_call["strike"],
-                        "credit_per_share": total_credit,
-                        "credit_to_width_pct": ctw_pct,
-                        "credit_1c": ic_credit_1c,
-                        "max_risk_1c": ic_max_risk,
-                        "roc_pct": ic_roc,
-                        "ann_yield_pct": round(ic_roc * (365.0 / dte), 1),
-                        "pop": ic_pop,
-                        "profit_range": f"${put_be} – ${call_be}",
-                        **ev_ic,
-                    }
-
-    # 4) Bull Call Debit Spread (BCS) — Positive-Skew (Max Profit > Max Loss!)
-    bcs_data = _build_bull_call_debit_spread(chain.calls, spot, t_years, dte, hv_fallback)
-
-    # =========================================================================
-    # v3 Institutional Regime Routing (VRP x S4 Multi-Factor x S5 Dip x EV Gate)
-    # =========================================================================
-    bullish_or_dip = passed or mf_score >= 0.12 or dip_signal != "NONE" or (pct_ma50 >= -2.5 and spot >= ma200 * 0.96)
-    ic_healthy = bool(ic_data and ic_data["credit_to_width_pct"] >= 30.0 and ic_data["managed_ev_1c"] > 0 and ic_data["pop"] >= 50.0)
-    pcs_healthy = bool(pcs_data and pcs_data["credit_to_width_pct"] >= 28.0 and pcs_data["managed_ev_1c"] > 0)
-    bcs_healthy = bool(bcs_data and bcs_data["reward_risk_ratio"] >= 1.15 and bcs_data["managed_ev_1c"] > 0)
-
-    if iv_cheap and bullish_or_dip and bcs_healthy:
-        rec_strategy = "Bull Call Debit Spread"
-        rec_zh = "牛市認購借方價差（賺多過蝕・低IV順勢）"
-        rec_reason = (
-            f"引伸波幅低於實際波幅（VRP {vrp_ratio:.2f}x < 1.05），賣出期權收金偏低反而不划算；"
-            f"改用買方牛市價差鎖定最大虧損 ${bcs_data['max_risk_1c']:.0f}，博取最高利潤 ${bcs_data['max_profit_1c']:.0f}"
-            f"（賺賠比 {bcs_data['reward_risk_ratio']:.2f}:1，真正賺多過蝕！4維評分 {mf_score:+.2f}）。"
+    best_ic_score = -9999.0
+    for ic_delta in (0.18, 0.22):
+        ic_sp = _pick_by_delta(
+            chain.puts, spot, t_years, ic_delta, "put", hv_fallback,
+            slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi,
         )
-    elif iv_rich and bullish_or_dip:
-        if high_vol and pcs_healthy:
-            rec_strategy = "Bull Put Spread"
-            rec_zh = "牛市認沽價差（高VRP限定風險收金）"
-            rec_reason = (
-                f"IV 溢價充足（VRP {vrp_ratio:.2f}x）且技術/多因子偏強（4維 {mf_score:+.2f}）；"
-                f"收金佔價差寬度 {pcs_data['credit_to_width_pct']}%（賺賠比 {pcs_data['reward_risk_ratio']:.2f}:1），"
-                f"配 50% 止盈 / 1.0x 止蝕具正預期值（+${pcs_data['managed_ev_1c']:.0f}/張）。"
-            )
-        else:
-            rec_strategy = "Cash-Secured Put (Wheel)"
-            rec_zh = "現金擔保賣出認沽（Wheel 折讓接貨收租）"
-            dip_note = "並觸發 S5 超賣反彈共鳴，" if dip_signal != "NONE" else ""
-            rec_reason = (
-                f"IV 溢價合理（VRP {vrp_ratio:.2f}x），{dip_note}距 MA50 {pct_ma50:+.1f}%；"
-                f"賣出 ~23Δ Put（POP {csp_pop_be}%），折讓 {csp_buffer_pct}% 接貨，實務 2x ATR 風控預期值 +${csp_ev['managed_ev_1c']:.0f}/張。"
-            )
-    elif iv_rich and ic_healthy and -12.0 < pct_ma50 < -2.0:
+        ic_sc = _pick_by_delta(
+            chain.calls, spot, t_years, ic_delta, "call", hv_fallback,
+            slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi,
+        )
+        if not (ic_sp and ic_sc) or ic_sc["strike"] <= ic_sp["strike"] * 1.03:
+            continue
+        for wf in (0.05, 0.07):
+            ic_lp = _pick_wing(chain.puts, ic_sp["strike"], spot, t_years, "put", hv_fallback, width_frac=wf, slip_frac=slip_frac)
+            ic_lc = _pick_wing(chain.calls, ic_sc["strike"], spot, t_years, "call", hv_fallback, width_frac=wf, slip_frac=slip_frac)
+            if not (ic_lp and ic_lc):
+                continue
+            put_w = ic_sp["strike"] - ic_lp["strike"]
+            call_w = ic_lc["strike"] - ic_sc["strike"]
+            max_w = max(put_w, call_w)
+            ic_cr = round((ic_sp["sell_fill"] - ic_lp["buy_fill"]) + (ic_sc["sell_fill"] - ic_lc["buy_fill"]), 2)
+            if ic_cr < 0.22 or ic_cr >= max_w * 0.56:
+                continue
+            ic_ctw = round((ic_cr / max_w) * 100.0, 1)
+            if ic_ctw < 25.0:
+                continue
+            ic_cr_1c = round(ic_cr * 100.0, 2)
+            ic_risk_1c = round(max(0.10, max_w - ic_cr) * 100.0, 2)
+            be_low = round(ic_sp["strike"] - ic_cr, 2)
+            be_high = round(ic_sc["strike"] + ic_cr, 2)
+            p_above_low = bs_prob_above(spot, be_low, t_years, max(0.14, ic_sp["iv_pct"] / 100.0))
+            p_above_high = bs_prob_above(spot, be_high, t_years, max(0.14, ic_sc["iv_pct"] / 100.0))
+            bs_pop = round(max(15.0, min(88.0, p_above_low - p_above_high)), 1)
+            emp_pop = empirical_prob_between(spot, be_low, be_high, dte, log_prices)
+            cons_pop = _conservative_pop(bs_pop, emp_pop)
+            # Institutional BAN on low-POP lottery Iron Condors (<52% POP)
+            if cons_pop < 52.0:
+                continue
+            # Ex-dividend early-assignment guard on short call leg
+            ex_div_call_risk = bool(ex_div_before_exp and ic_sc["strike"] <= spot * 1.03)
+            if ex_div_call_risk:
+                continue
+
+            ic_ev = _credit_net_ev(ic_cr_1c, ic_risk_1c, cons_pop, num_legs=4, comm_per_leg=comm_leg)
+            ic_roc = round((ic_cr_1c / ic_risk_1c) * 100.0, 1)
+            ic_score = ic_ev["managed_ev_1c"] + (cons_pop - 55.0) * 1.2
+            if ic_score > best_ic_score:
+                best_ic_score = ic_score
+                ic_data = {
+                    "put_long": ic_lp["strike"],
+                    "put_short": ic_sp["strike"],
+                    "call_short": ic_sc["strike"],
+                    "call_long": ic_lc["strike"],
+                    "max_wing_width": round(max_w, 2),
+                    "credit_per_share": ic_cr,
+                    "credit_to_width_pct": ic_ctw,
+                    "credit_1c": ic_cr_1c,
+                    "max_risk_1c": ic_risk_1c,
+                    "roc_pct": ic_roc,
+                    "ann_yield_pct": round(ic_roc * (365.0 / dte), 1),
+                    "pop": cons_pop,
+                    "bs_pop": bs_pop,
+                    "emp_pop": emp_pop,
+                    "avg_spread_pct": round(0.25 * (ic_sp["spread_pct"] + ic_lp["spread_pct"] + ic_sc["spread_pct"] + ic_lc["spread_pct"]), 1),
+                    "profit_range": f"${be_low:.2f} – ${be_high:.2f}",
+                    **ic_ev,
+                }
+
+    # 4) Bull Call Debit Spread (BCS) — cheap-IV positive-skew directional structure
+    bcs_data = _build_bull_call_debit_spread(
+        chain.calls, spot, t_years, dte, hv_fallback, log_prices,
+        slip_frac=slip_frac, max_spread_pct=max_sp_pct, min_oi=min_oi, comm_per_leg=comm_leg,
+    )
+
+    # Institutional Vol Desk Strategy Router (v4)
+    bullish_alpha = (passed or alpha_pct >= 68.0 or dip_signal == "OVERSOLD_BUY") and (spot >= ma200 * 0.96) and (us_regime != "RISK_OFF")
+    neutral_range = (-8.0 <= pct_ma50 <= 9.0) and (36.0 <= rsi14 <= 66.0)
+    csp_eligible_price = spot <= max_csp_px and us_regime != "RISK_OFF"
+
+    if bullish_alpha and iv_cheap and bcs_data and bcs_data["managed_ev_1c"] > 0:
+        rec_strategy = "Bull Call Debit Spread"
+        rec_zh = "牛市認購借方價差（低IV正偏度・賺多過蝕）"
+        rec_reason = (
+            f"IV 僅 {iv_pct}% 低於 Yang-Zhang 預測波幅（VRP {vrp_ratio:.2f}x），買方具波動率優勢；"
+            f"扣滑價與佣金後最大利潤 +${bcs_data['max_profit_1c']:.0f} > 最大風險 ${bcs_data['max_risk_1c']:.0f} "
+            f"（R:R {bcs_data['reward_risk_ratio']:.2f}x，肥尾校驗勝率 {bcs_data['pop']}%，實盤 EV +${bcs_data['managed_ev_1c']:.0f}/張）。"
+        )
+    elif bullish_alpha and iv_rich and pcs_data and pcs_data["managed_ev_1c"] > 0 and pcs_data["credit_to_width_pct"] >= 26.0:
+        rec_strategy = "Bull Put Credit Spread"
+        rec_zh = "機構牛市認沽貸方價差（高VRP・鎖險收Theta）"
+        rec_reason = (
+            f"VRP 達 {vrp_ratio:.2f}x（Put-Call Skew {put_call_skew_pct:+.1f}%）且 Alpha 分位 P{alpha_pct:.0f}；"
+            f"扣滑價後實收佔翼寬 {pcs_data['credit_to_width_pct']}%，3年肥尾勝率 {pcs_data['emp_pop']}%（BS {pcs_data['bs_pop']}%），"
+            f"淨期望值 +${pcs_data['managed_ev_1c']:.0f}/張。"
+        )
+    elif neutral_range and iv_rich and ic_data and ic_data["managed_ev_1c"] > 0:
         rec_strategy = "Iron Condor"
-        rec_zh = "鐵鷹價差（高VRP區間雙邊收租）"
+        rec_zh = "機構控險鐵禿鷹（高VRP震盪收Theta）"
         rec_reason = (
-            f"VRP 高達 {vrp_ratio:.2f}x 且股價於 MA50 下方溫和整固（{pct_ma50:+.1f}%）；"
-            f"收金佔翼寬 {ic_data['credit_to_width_pct']}%（達 1/3 機構門檻，賺賠比 {ic_data['reward_risk_ratio']:.2f}:1），"
-            f"配 50% 止盈 / 1.0x 止蝕管理預期值 +${ic_data['managed_ev_1c']:.0f}/張。"
+            f"VRP {vrp_ratio:.2f}x 溢價豐厚且股價處均線震盪區（RSI {rsi14:.0f}）；"
+            f"扣除 4 腿滑價與佣金後獲利區間 {ic_data['profit_range']}，歷史肥尾勝率 {ic_data['emp_pop']}%，淨 EV +${ic_data['managed_ev_1c']:.0f}/張。"
         )
-    elif bcs_healthy and (dip_signal != "NONE" or (iv_cheap and pct_ma50 > -15.0)):
+    elif csp_eligible_price and bullish_alpha and csp_ev["managed_ev_1c"] > 0 and csp_ann >= 13.0:
+        rec_strategy = "Cash-Secured Put (Wheel)"
+        rec_zh = "現金擔保賣出認沽（支撐位折讓接貨 Wheel）"
+        rec_reason = (
+            f"單張接貨本金 ${csp_collateral:,.0f} 適中，打折緩衝 {csp_buffer_pct}%（損益平衡 ${csp_breakeven}）；"
+            f"歷史肥尾不穿價勝率 {csp_emp_pop}%（BS {csp_bs_pop}%），扣佣年化 {csp_ann}%。"
+        )
+    elif pcs_data and pcs_data["managed_ev_1c"] > 0:
+        rec_strategy = "Bull Put Credit Spread"
+        rec_zh = "防禦型認沽貸方價差（控險收金）"
+        rec_reason = (
+            f"扣滑價實收佔翼寬 {pcs_data['credit_to_width_pct']}%、歷史肥尾勝率 {pcs_data['emp_pop']}%、"
+            f"淨 EV +${pcs_data['managed_ev_1c']:.0f}/張；嚴格執行 50% 止盈 / 1.0x 止蝕紀律。"
+        )
+    elif bcs_data and bcs_data["managed_ev_1c"] > 0 and us_regime != "RISK_OFF":
         rec_strategy = "Bull Call Debit Spread"
-        rec_zh = "牛市認購借方價差（賺多過蝕・反彈博弈）"
+        rec_zh = "輕倉認購借方價差（鎖定最大虧損博反彈）"
         rec_reason = (
-            f"IV 偏平（VRP {vrp_ratio:.2f}x）且短線超賣/調整（RSI {rsi14:.1f}），賣方收金風報比差；"
-            f"以買方價差限定小額風險 ${bcs_data['max_risk_1c']:.0f} 博取 ${bcs_data['max_profit_1c']:.0f}"
-            f"（賺賠比 {bcs_data['reward_risk_ratio']:.2f}:1）。"
-        )
-    elif pcs_healthy:
-        rec_strategy = "Bull Put Spread (Defensive)"
-        rec_zh = "防禦性牛市認沽價差（控險收金）"
-        rec_reason = (
-            f"收金佔翼寬 {pcs_data['credit_to_width_pct']}%、管理預期值 +${pcs_data['managed_ev_1c']:.0f}/張；"
-            f"惟趨勢仍處調整（距 MA50 {pct_ma50:+.1f}%），嚴格執行 1.0x 期權金止蝕。"
+            f"低波幅買方結構鎖定單張最大風險 ${bcs_data['max_risk_1c']:.0f}，賺賠比 {bcs_data['reward_risk_ratio']:.2f}x，"
+            f"淨 EV +${bcs_data['managed_ev_1c']:.0f}/張。"
         )
     else:
         rec_strategy = "Cash-Secured Put (Wheel)"
-        rec_zh = "現金擔保賣出認沽（低位收息觀察）"
+        rec_zh = "觀望／等待波動率或流動性改善" if spot > max_csp_px else "現金擔保認沽觀察（等待更佳VRP）"
         rec_reason = (
-            f"現階段價差收金佔比偏低或 VRP 僅 {vrp_ratio:.2f}x（價差風報比不佳），"
-            f"僅建議以極輕倉或等待 IV 拉升／站穩 MA50 後再執行。"
+            f"扣除買賣差價滑價與歷史肥尾風險後，垂直價差淨期望值不足或翼腿差價偏闊（VRP {vrp_ratio:.2f}x，政權 {us_regime}），"
+            "機構風控建議暫不勉強開倉。"
         )
 
-    # Select headline metrics cleanly (keeping backward-compatible keys!)
-    if rec_strategy.startswith("Bull Call Debit") and bcs_data:
+    if rec_strategy.startswith("Bull Call") and bcs_data:
         primary_payoff_type = "DEBIT_ASYM"
-        primary_credit = bcs_data["max_profit_1c"]  # Headline max profit per contract
-        primary_capital = bcs_data["max_risk_1c"]   # Net debit = max loss
+        primary_credit = bcs_data["max_profit_1c"]
+        primary_capital = bcs_data["max_risk_1c"]
         primary_roc = bcs_data["roc_pct"]
         primary_ann = bcs_data["ann_yield_pct"]
         primary_pop = bcs_data["pop"]
+        primary_bs_pop = bcs_data["bs_pop"]
+        primary_emp_pop = bcs_data["emp_pop"]
+        primary_spread_pct = bcs_data["avg_spread_pct"]
         primary_rr = bcs_data["reward_risk_ratio"]
         primary_ev = bcs_data["managed_ev_1c"]
         primary_tp = bcs_data["managed_tp_1c"]
@@ -610,6 +765,9 @@ def scan_symbol_options(
         primary_roc = ic_data["roc_pct"]
         primary_ann = ic_data["ann_yield_pct"]
         primary_pop = ic_data["pop"]
+        primary_bs_pop = ic_data["bs_pop"]
+        primary_emp_pop = ic_data["emp_pop"]
+        primary_spread_pct = ic_data["avg_spread_pct"]
         primary_rr = ic_data["reward_risk_ratio"]
         primary_ev = ic_data["managed_ev_1c"]
         primary_tp = ic_data["managed_tp_1c"]
@@ -622,6 +780,9 @@ def scan_symbol_options(
         primary_roc = pcs_data["roc_pct"]
         primary_ann = pcs_data["ann_yield_pct"]
         primary_pop = pcs_data["pop"]
+        primary_bs_pop = pcs_data["bs_pop"]
+        primary_emp_pop = pcs_data["emp_pop"]
+        primary_spread_pct = pcs_data["avg_spread_pct"]
         primary_rr = pcs_data["reward_risk_ratio"]
         primary_ev = pcs_data["managed_ev_1c"]
         primary_tp = pcs_data["managed_tp_1c"]
@@ -633,38 +794,35 @@ def scan_symbol_options(
         primary_capital = csp_collateral
         primary_roc = csp_roc
         primary_ann = csp_ann
-        primary_pop = csp_pop_be
+        primary_pop = csp_cons_pop
+        primary_bs_pop = csp_bs_pop
+        primary_emp_pop = csp_emp_pop
+        primary_spread_pct = short_put["spread_pct"]
         primary_rr = csp_ev["reward_risk_ratio"]
         primary_ev = csp_ev["managed_ev_1c"]
         primary_tp = csp_ev["managed_tp_1c"]
         primary_sl = csp_ev["managed_sl_1c"]
-        primary_legs = f"Sell {expiry} ${short_put['strike']}P @ ${short_put['mid']}"
+        primary_legs = f"Sell {expiry} ${short_put['strike']}P @ ${short_put['sell_fill']}"
 
-    # Strict v3 EV & Risk-Reward Tiering
-    if earnings_before_exp:
+    # Institutional v4 Tiering: requires slippage-net +EV, empirical fat-tail resilience, tight spread, Alpha quality, and zero earnings gamble!
+    if earnings_before_exp or primary_ev <= 0 or primary_spread_pct > 11.0 or (us_regime == "RISK_OFF" and primary_payoff_type != "CREDIT_INCOME"):
         tier = "TIER_3"
     elif primary_payoff_type == "DEBIT_ASYM":
-        if primary_rr >= 1.15 and primary_ev > 0 and bullish_or_dip:
-            tier = "TIER_1"
-        elif primary_ev > 0:
-            tier = "TIER_2"
-        else:
-            tier = "TIER_3"
+        tier = "TIER_1" if (primary_rr >= 1.18 and primary_ev >= 12.0 and alpha_pct >= 62.0 and primary_spread_pct <= 7.0) else "TIER_2"
     elif primary_payoff_type == "CREDIT_INCOME":
-        ctw = ic_data["credit_to_width_pct"] if rec_strategy.startswith("Iron Condor") and ic_data else (pcs_data["credit_to_width_pct"] if pcs_data else 0.0)
-        if iv_rich and ctw >= 28.0 and primary_ev > 0 and primary_pop >= 52.0:
-            tier = "TIER_1"
-        elif primary_ev > 0 and ctw >= 22.0:
-            tier = "TIER_2"
-        else:
-            tier = "TIER_3"
-    else:  # CREDIT_WHEEL
-        if bullish_or_dip and vrp_ratio >= 0.95 and primary_ann >= 15.0 and primary_ev > 0 and short_put["oi"] >= 100:
-            tier = "TIER_1"
-        elif primary_ev > 0 and primary_ann >= 12.0:
-            tier = "TIER_2"
-        else:
-            tier = "TIER_3"
+        ctw = ic_data["credit_to_width_pct"] if (rec_strategy.startswith("Iron Condor") and ic_data) else (pcs_data["credit_to_width_pct"] if pcs_data else 0.0)
+        high_conviction_spread = (
+            alpha_pct >= 60.0
+            and ctw >= 23.0
+            and primary_ev >= 12.0
+            and primary_pop >= 62.0
+            and primary_emp_pop >= 65.0
+            and primary_spread_pct <= 7.5
+            and (iv_rich or vrp_ratio >= 0.90)
+        )
+        tier = "TIER_1" if high_conviction_spread else "TIER_2"
+    else:
+        tier = "TIER_1" if (csp_eligible_price and alpha_pct >= 65.0 and vrp_ratio >= 0.95 and primary_ann >= 15.0 and primary_ev >= 10.0 and primary_pop >= 68.0) else "TIER_2"
 
     return {
         "symbol": symbol,
@@ -675,6 +833,7 @@ def scan_symbol_options(
         "ma50": round(ma50, 2),
         "pct_ma50": round(pct_ma50, 2),
         "passed_screen": passed,
+        "alpha_percentile": round(alpha_pct, 1),
         "mf_score": round(mf_score, 3),
         "dip_signal": dip_signal,
         "rsi14": round(rsi14, 1),
@@ -684,11 +843,14 @@ def scan_symbol_options(
         "dte": dte,
         "earnings_date": next_earn if isinstance(next_earn, str) else None,
         "earnings_before_exp": earnings_before_exp,
-        "div_yield_pct": round(float(div_yield), 2) if (div_yield is not None and pd.notna(div_yield)) else None,
-        "hv20": hv_stats["hv20"],
-        "hv60": hv_stats["hv60"],
-        "hv_rank": hv_stats["hv_rank"],
+        "ex_div_before_exp": ex_div_before_exp,
+        "div_yield_pct": round(float(div_yield) * 100.0 if (div_yield is not None and pd.notna(div_yield) and float(div_yield) < 0.25) else float(div_yield or 0.0), 2) if (div_yield is not None and pd.notna(div_yield)) else None,
+        "hv20": vol_stats["hv20"],
+        "hv60": vol_stats["hv60"],
+        "yz_forecast": yz_forecast_pct,
+        "hv_rank": vol_stats["hv_rank"],
         "iv_pct": iv_pct,
+        "put_call_skew_pct": put_call_skew_pct,
         "vrp_ratio": vrp_ratio,
         "rec_strategy": rec_strategy,
         "rec_zh": rec_zh,
@@ -700,6 +862,9 @@ def scan_symbol_options(
         "primary_roc_pct": primary_roc,
         "primary_ann_yield_pct": primary_ann,
         "primary_pop": primary_pop,
+        "primary_bs_pop": primary_bs_pop,
+        "primary_emp_pop": primary_emp_pop,
+        "primary_spread_pct": primary_spread_pct,
         "primary_rr_ratio": primary_rr,
         "primary_ev_1c": primary_ev,
         "primary_tp_1c": primary_tp,
@@ -708,10 +873,13 @@ def scan_symbol_options(
             "strike": short_put["strike"],
             "bid": short_put["bid"],
             "ask": short_put["ask"],
-            "mid": short_put["mid"],
+            "mid": short_put["sell_fill"],
             "delta": short_put["delta"],
             "theta_day": short_put["theta_day"],
-            "pop": csp_pop_be,
+            "pop": csp_cons_pop,
+            "bs_pop": csp_bs_pop,
+            "emp_pop": csp_emp_pop,
+            "spread_pct": short_put["spread_pct"],
             "oi": short_put["oi"],
             "credit_1c": csp_credit_1c,
             "collateral_1c": csp_collateral,
@@ -724,11 +892,12 @@ def scan_symbol_options(
         },
         "covered_call": {
             "strike": short_call["strike"],
-            "mid": short_call["mid"],
+            "mid": short_call["sell_fill"],
             "delta": short_call["delta"],
-            "credit_1c": round(short_call["mid"] * 100.0, 2),
-            "ann_yield_pct": round(((short_call["mid"] / spot) * 100.0) * (365.0 / dte), 1),
+            "credit_1c": round(short_call["sell_fill"] * 100.0, 2),
+            "ann_yield_pct": round(((short_call["sell_fill"] / spot) * 100.0) * (365.0 / dte), 1),
             "oi": short_call["oi"],
+            "ex_div_early_assign_risk": bool(ex_div_before_exp and short_call["strike"] <= spot * 1.03),
         } if short_call else None,
         "pcs": pcs_data,
         "iron_condor": ic_data,
@@ -736,31 +905,43 @@ def scan_symbol_options(
     }
 
 
-def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str | None = None) -> dict[str, Any]:
+def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None, run_date: str | None = None) -> dict[str, Any]:
     date_str = run_date or datetime.now().strftime("%Y-%m-%d")
     today = datetime.strptime(date_str, "%Y-%m-%d")
+    opt_cfg = settings.get("options", {})
+
     storage = QuantStorage(
         db_path=resolve_path(settings, "db_path"),
         csv_dir=resolve_path(settings, "csv_dir"),
     )
+    regime = evaluate_live_macro_regime(storage)
+    us_regime = regime["us_regime"]
+
+    # Default or `--all-us`: scan ALL 60 liquid US equities in watchlist!
+    if not symbols or opt_cfg.get("scan_all_us_watchlist", True):
+        us_wl = [w["symbol"] for w in load_watchlist(settings, markets=["US"])]
+        target_symbols = us_wl if not symbols else list(dict.fromkeys(list(symbols) + us_wl))
+    else:
+        target_symbols = symbols
 
     sc_df = safe_read_csv(resolve_path(settings, "screening_dir") / f"screening_full_{date_str}.csv")
     if sc_df.empty:
         raise FileNotFoundError(f"Screening output missing or empty for {date_str}")
     sc_df = sc_df.set_index("symbol")
+
     bt_raw = safe_read_json(resolve_path(settings, "backtest_dir") / f"backtest_{date_str}.json", default={}).get("results", [])
     bt_map = {r["symbol"]: r for r in bt_raw}
     fu_df = safe_read_csv(resolve_path(settings, "csv_dir") / "fundamentals_latest.csv")
     fu_df = fu_df.set_index("symbol") if not fu_df.empty else pd.DataFrame()
 
-    hv_map = {sym: compute_hv_stats(storage.get_ohlcv(sym)) for sym in symbols}
+    vol_map = {sym: compute_vol_and_empirical_dist(storage.get_ohlcv(sym)) for sym in target_symbols if sym in sc_df.index}
 
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {}
-        for sym in symbols:
+        for sym in target_symbols:
             if sym not in sc_df.index:
                 continue
             sc_row = sc_df.loc[sym].to_dict()
@@ -772,8 +953,10 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
                     sc_row,
                     bt_map.get(sym, {}),
                     fu_row,
-                    hv_map[sym],
+                    vol_map[sym],
                     today,
+                    us_regime,
+                    opt_cfg,
                 )
             ] = sym
 
@@ -789,14 +972,21 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
                 errors.append({"symbol": sym, "error": str(exc)})
 
     tier_order = {"TIER_1": 0, "TIER_2": 1, "TIER_3": 2}
-    results.sort(key=lambda x: (tier_order.get(x["tier"], 9), -x.get("primary_ev_1c", 0.0), -x.get("primary_rr_ratio", 0.0)))
+    results.sort(key=lambda x: (tier_order.get(x["tier"], 9), -x.get("primary_ev_1c", 0.0), -x.get("alpha_percentile", 0.0)))
 
     out_dir = Path(settings["_project_root"]) / "data" / "options"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_json = out_dir / f"options_income_{date_str}.json"
     out_csv = out_dir / f"options_income_{date_str}.csv"
 
-    payload = {"run_date": date_str, "count": len(results), "errors": errors, "results": results}
+    payload = {
+        "run_date": date_str,
+        "model_version": "v4_vol_desk_empirical_fattail",
+        "us_regime": us_regime,
+        "count": len(results),
+        "errors": errors,
+        "results": results,
+    }
     atomic_write_json(out_json, payload)
 
     flat = [
@@ -804,12 +994,14 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
             "symbol": r["symbol"],
             "tier": r["tier"],
             "spot": r["spot"],
+            "alpha_percentile": r["alpha_percentile"],
             "mf_score": r["mf_score"],
             "dip_signal": r["dip_signal"],
             "expiry": r["expiry"],
             "dte": r["dte"],
             "iv_pct": r["iv_pct"],
-            "hv20": r["hv20"],
+            "yz_forecast": r["yz_forecast"],
+            "put_call_skew_pct": r["put_call_skew_pct"],
             "vrp_ratio": r["vrp_ratio"],
             "rec_strategy": r["rec_strategy"],
             "primary_payoff_type": r["primary_payoff_type"],
@@ -818,13 +1010,10 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
             "primary_capital_1c": r["primary_capital_1c"],
             "primary_rr_ratio": r["primary_rr_ratio"],
             "primary_ev_1c": r["primary_ev_1c"],
-            "primary_roc_pct": r["primary_roc_pct"],
-            "primary_ann_yield_pct": r["primary_ann_yield_pct"],
             "primary_pop": r["primary_pop"],
-            "csp_strike": r["csp"]["strike"],
-            "csp_mid": r["csp"]["mid"],
-            "csp_ann_yield_pct": r["csp"]["ann_yield_pct"],
-            "csp_buffer_pct": r["csp"]["buffer_pct"],
+            "primary_bs_pop": r["primary_bs_pop"],
+            "primary_emp_pop": r["primary_emp_pop"],
+            "primary_spread_pct": r["primary_spread_pct"],
             "earnings_before_exp": r["earnings_before_exp"],
         }
         for r in results
@@ -834,21 +1023,25 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str], run_date: str
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Scan live 30-45 DTE option chains for EV-positive strategies.")
-    parser.add_argument("--symbols", nargs="*", required=True)
+    parser = argparse.ArgumentParser(description="Institutional Vol Desk v4: 60-Stock Slippage-Net & Fat-Tail Options Scanner.")
+    parser.add_argument("--symbols", nargs="*", default=None, help="Optional subset; defaults to all 60 US stocks in v4.")
+    parser.add_argument("--all-us", action="store_true", help="Scan all 60 US watchlist stocks.")
     parser.add_argument("--config", default=None)
     parser.add_argument("--date", default=None)
     args = parser.parse_args()
 
     settings = load_settings(args.config)
-    res = run_options_scan(settings, args.symbols, run_date=args.date)
-    print(f"Scanned {res['count']} option chains (errors={len(res['errors'])})")
-    for r in res["results"]:
+    syms = None if args.all_us else args.symbols
+    res = run_options_scan(settings, syms, run_date=args.date)
+    print(f"Scanned {res['count']} US option chains (regime={res['us_regime']}, filtered/illiquid={len(res['errors'])})")
+    for r in res["results"][:28]:
         tag = "MaxP" if r["primary_payoff_type"] == "DEBIT_ASYM" else "Cr"
         print(
-            f"{r['tier']} | {r['symbol']:<5} ${r['spot']:<6.2f} | MF {r['mf_score']:+.2f} | IV {r['iv_pct']:>5.1f}% (VRP {r['vrp_ratio']:>4.2f}x) | "
-            f"{r['rec_strategy']:<26} | {tag} ${r['primary_credit_1c']:>5.0f} / Risk ${r['primary_capital_1c']:>5.0f} | "
-            f"R:R {r['primary_rr_ratio']:>4.2f}x | EV ${r['primary_ev_1c']:>+5.0f} | POP {r['primary_pop']:>4.1f}% | EarnRisk={r['earnings_before_exp']}"
+            f"{r['tier']} | {r['symbol']:<5} ${r['spot']:<7.2f} | P{r['alpha_percentile']:>4.0f} | "
+            f"IV {r['iv_pct']:>4.1f}%/YZ {r['yz_forecast']:>4.1f}% ({r['vrp_ratio']:>4.2f}x) | "
+            f"{r['rec_strategy']:<24} | {tag} ${r['primary_credit_1c']:>4.0f}/Risk ${r['primary_capital_1c']:>5.0f} | "
+            f"NetEV ${r['primary_ev_1c']:>+5.0f} | POP {r['primary_pop']:>4.1f}% (Emp {r['primary_emp_pop']:>4.1f}%) | "
+            f"Spd {r['primary_spread_pct']:>3.1f}% | Earn={r['earnings_before_exp']}"
         )
 
 

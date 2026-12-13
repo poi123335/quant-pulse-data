@@ -1,46 +1,36 @@
 ---
 name: quant-daily-pipeline
-description: Institutional 3-stage automated quantitative equity workflow (US yfinance + HK Futu OpenAPI data collection, Browser Agent catalyst scan, Minervini-style MA & Market Cap screening, and multi-agent parallel backtest + risk audit report generation).
+description: Institutional v4 automated quantitative equity & volatility desk workflow (Macro Regime state machine, Beta-stripped Skip-Month Residual Momentum & QARP cross-sectional factor model, zero-look-ahead Walk-Forward Risk-Parity Portfolio backtester, 60-stock slippage-net & empirical fat-tail options Vol Desk, and GitHub Actions cloud sync).
 ---
 
-# Institutional Quant Daily Research Pipeline
+# Institutional Quant & Vol Desk Pipeline (v4)
 
-This skill teaches Antigravity how to run the full 3-stage institutional research workflow inside this workspace.
+This skill documents the `v4` institutional systematic workflow inside this workspace.
 
 ## Architecture
 
-1. **Stage 1 — Data Collection & Catalyst Monitoring**
-   - `python src/collectors/run_collect.py`: Fetches daily OHLCV and fundamental ratios via `yfinance` (US & HK fallback) and `Futu OpenAPI` (HK K-lines + 10-level real-time orderbook snapshots) into `data/quant_data.db` (SQLite) and `data/csv/`.
-   - **Browser Agent**: Scans earnings dates, ex-dividend dates, and major news for watchlist tickers and persists structured JSON/CSV via `src/collectors/save_catalysts.py`.
+1. **Stage 1 — Equity & Macro Regime Data Collection**
+   - `python src/collectors/run_collect.py --markets US HK`: Collects 70 liquid US/HK watchlist equities **plus 5 macro benchmarks** (`SPY`, `QQQ`, `VIX` -> `^VIX`, `TNX` -> `^TNX`, `2800.HK`) and fundamental quality/margin/calendar metrics into `data/quant_data.db` and `data/csv/`.
+   - `src/regime/macro_regime.py`: Classifies US and HK markets into `RISK_ON` (95% target exposure), `NEUTRAL_CHOP` (68% exposure), or `RISK_OFF` (25% defensive exposure + 75% T-bill reserve) using Yang-Zhang 20d OHLC volatility, `VIX`, and 200-day structural trend.
 
-2. **Stage 2 — Quantitative Stock Screening (v3)**
-   - `python src/screener/trend_screener.py --universe watchlist` (or `--universe full_db`):
-     - Market Cap: 10億 – 100,000億 (`1e9` – `1e13`)
-     - Trend Alignment: `Close > MA50`, `MA50 > MA150`, `MA150 > MA200`
-     - Liquidity Filter: Filters out low 20-day average daily turnover stocks
-     - **S4 Multi-Factor Composite Score** (`mf_score` in `[-1.0, +1.0]`: Trend 30% + Momentum 25% + Mean Reversion 25% + Volatility 20%) used as primary candidate ranking
-     - **S5 Oversold Mean-Reversion Dip Radar** (`OVERSOLD_BUY`: `RSI14 < 32` & `Close <= BB_Lower`; `DIP_WATCH`: `RSI14 < 38` & `BB %B <= 0.15`)
-   - Outputs `data/screening/candidates_YYYY-MM-DD.csv` and `.json`.
+2. **Stage 2 — Cross-Sectional Factor Model (`v4_cross_sectional_residual_qarp`)**
+   - `python src/screener/trend_screener.py --universe watchlist --markets US HK`:
+     - **Bans** lagging binary `Close > MA50 > MA150 > MA200` cutoffs.
+     - **Pillar 1 (35%)**: OLS Beta-stripped **Skip-Month (12-1M & 6-1M) Residual Momentum Information Ratio** vs `SPY` / `2800.HK`.
+     - **Pillar 2 (25%)**: **Quality-at-a-Reasonable-Price (QARP)** (`ROE`, `Operating/Gross Margin`, `Revenue Growth`, and `Earnings Yield` valuation anchor).
+     - **Pillar 3 (25%)**: **Structural Trend & Pullback Timing** (rewards bases/pullbacks near `MA50`/`EMA21`; **bans** `>+16%` overextended top-chasing and enforces a mandatory **5-day Pre-Earnings Embargo**).
+     - **Pillar 4 (15%)**: **Yang-Zhang Volatility Contraction (`YZ20/YZ60`) & Dollar-Turnover Liquidity**.
 
-   - **Options Strategy Scanner v3** (`python src/options/premium_scanner.py --symbols ...`):
-     - Auto-routes between **Bull Call Debit Spreads** (Max Profit > Max Loss, positive skew when `VRP < 1.05`) and **EV-Gated Credit Spreads / Iron Condors / Wheel** (requiring `VRP >= 1.05`, credit-to-width >= 28–30%, positive Managed EV under 50% TP / 1.0x SL, and zero earnings overlap).
+3. **Stage 3 — Walk-Forward Portfolio Backtester & Risk-Parity Allocator**
+   - `python src/backtest/engine.py --all-watchlist`:
+     - Runs a strict zero-look-ahead 2-year (504-trading-day) multi-asset Walk-Forward Portfolio Backtest vs `SPY` with 15 bps transaction/slippage costs and T-bill cash yield.
+     - Allocates live target weights via **Inverse Yang-Zhang Volatility**, **60-day Pairwise Correlation De-duplication (`corr <= 0.78`)**, **Hard 25% Sector Cap**, **Hard 12% Single-Stock Cap**, and **Chandelier ATR Trailing Stops (`High20 - 2.8 * ATR14`)**.
 
-3. **Stage 3 — Multi-Agent Parallel Analysis & Backtesting**
-   - Trigger the Antigravity dynamic workflow using `run_workflow`:
-     ```python
-     run_workflow(
-         ScriptPath="<PROJECT_ROOT>/workflows/daily_research_workflow.py",
-         Cwd="<PROJECT_ROOT>",
-         Description="Institutional 3-stage daily quant research pipeline",
-         Args={
-             "markets": ["US", "HK"],
-             "universe": "watchlist",
-             "skip_collect": False,
-             "skip_browser": False,
-         },
-     )
-     ```
-   - Fans out two parallel agents per candidate stock:
-     - **Quant Backtest Analyst**: Evaluates Win Rate, Max Drawdown, Sharpe Ratio, and ATR-based Entry/Target/Stop-Loss levels from `src/backtest/engine.py`.
-     - **Risk & Adversarial Bull/Bear Debate Officer**: Enforces mandatory 14-day earnings veto (`HIGH_EVENT_RISK`), outputs 2 quantified bull points vs. 2 fatal bear risks (anti-sycophancy), explicit 3.0x ATR invalidation level, and `BUY / WATCH / AVOID` action.
-   - **Chief Research Strategist**: Compiles `reports/daily_report_YYYY-MM-DD.md`.
+4. **Stage 4 — Institutional Vol Desk Options Scanner (All 60 US Stocks)**
+   - `python src/options/premium_scanner.py --all-us`:
+     - Scans all 60 US stocks, enforcing tight Bid-Ask spread & Open Interest gates, pricing fills with realistic execution slippage (`sell_fill` / `buy_fill`) and deducting round-trip per-leg brokerage commissions.
+     - Cross-validates Black-Scholes POP against **3-Year Empirical Fat-Tail Bootstrap POP (`emp_pop`)** and Yang-Zhang Forecast Volatility VRP.
+
+5. **Stage 5 & 6 — Automated Event Radar, Unified Desktop/Mobile Workstation & Cloud Sync**
+   - `python src/collectors/auto_catalysts.py` & `python src/dashboard/build_dashboard.py`: Builds `reports/dashboard_latest.html`, `reports/dashboard_data_latest.json`, and syncs `android-app/app/src/main/assets/mobile_dashboard.html`.
+   - `.github/workflows/daily_premarket.yml`: Cloud-hosted GitHub Actions schedule running every weekday at `08:30 America/New_York` even when local PC is powered off.
