@@ -1,36 +1,22 @@
 ---
 name: quant-daily-pipeline
-description: Institutional v4 automated quantitative equity & volatility desk workflow (Macro Regime state machine, Beta-stripped Skip-Month Residual Momentum & QARP cross-sectional factor model, zero-look-ahead Walk-Forward Risk-Parity Portfolio backtester, 60-stock slippage-net & empirical fat-tail options Vol Desk, and GitHub Actions cloud sync).
+description: Institutional v5 US Barbell Asymmetric Debit Spread workflow (72 liquid US stocks & zero-earnings ETFs, 75% safe cash floor + 25% bidirectional Bull Call / Bear Put Debit Spreads with Max Profit > Max Loss, GTC +85% TP / -50% SL / 14-DTE roll discipline, 1-tap position tracker, and GitHub Actions cloud sync).
 ---
 
-# Institutional Quant & Vol Desk Pipeline (v4)
+# Institutional US Barbell Convexity Desk (v5)
 
-This skill documents the `v4` institutional systematic workflow inside this workspace.
+This skill documents the `v5` small-account (`<$10,000 USD`, default `$8,000`) US Barbell Asymmetric Options workflow.
 
 ## Architecture
 
-1. **Stage 1 — Equity & Macro Regime Data Collection**
-   - `python src/collectors/run_collect.py --markets US HK`: Collects 70 liquid US/HK watchlist equities **plus 5 macro benchmarks** (`SPY`, `QQQ`, `VIX` -> `^VIX`, `TNX` -> `^TNX`, `2800.HK`) and fundamental quality/margin/calendar metrics into `data/quant_data.db` and `data/csv/`.
-   - `src/regime/macro_regime.py`: Classifies US and HK markets into `RISK_ON` (95% target exposure), `NEUTRAL_CHOP` (68% exposure), or `RISK_OFF` (25% defensive exposure + 75% T-bill reserve) using Yang-Zhang 20d OHLC volatility, `VIX`, and 200-day structural trend.
-
-2. **Stage 2 — Cross-Sectional Factor Model (`v4_cross_sectional_residual_qarp`)**
-   - `python src/screener/trend_screener.py --universe watchlist --markets US HK`:
-     - **Bans** lagging binary `Close > MA50 > MA150 > MA200` cutoffs.
-     - **Pillar 1 (35%)**: OLS Beta-stripped **Skip-Month (12-1M & 6-1M) Residual Momentum Information Ratio** vs `SPY` / `2800.HK`.
-     - **Pillar 2 (25%)**: **Quality-at-a-Reasonable-Price (QARP)** (`ROE`, `Operating/Gross Margin`, `Revenue Growth`, and `Earnings Yield` valuation anchor).
-     - **Pillar 3 (25%)**: **Structural Trend & Pullback Timing** (rewards bases/pullbacks near `MA50`/`EMA21`; **bans** `>+16%` overextended top-chasing and enforces a mandatory **5-day Pre-Earnings Embargo**).
-     - **Pillar 4 (15%)**: **Yang-Zhang Volatility Contraction (`YZ20/YZ60`) & Dollar-Turnover Liquidity**.
-
-3. **Stage 3 — Walk-Forward Portfolio Backtester & Risk-Parity Allocator**
-   - `python src/backtest/engine.py --all-watchlist`:
-     - Runs a strict zero-look-ahead 2-year (504-trading-day) multi-asset Walk-Forward Portfolio Backtest vs `SPY` with 15 bps transaction/slippage costs and T-bill cash yield.
-     - Allocates live target weights via **Inverse Yang-Zhang Volatility**, **60-day Pairwise Correlation De-duplication (`corr <= 0.78`)**, **Hard 25% Sector Cap**, **Hard 12% Single-Stock Cap**, and **Chandelier ATR Trailing Stops (`High20 - 2.8 * ATR14`)**.
-
-4. **Stage 4 — Institutional Vol Desk Options Scanner (All 60 US Stocks)**
-   - `python src/options/premium_scanner.py --all-us`:
-     - Scans all 60 US stocks, enforcing tight Bid-Ask spread & Open Interest gates, pricing fills with realistic execution slippage (`sell_fill` / `buy_fill`) and deducting round-trip per-leg brokerage commissions.
-     - Cross-validates Black-Scholes POP against **3-Year Empirical Fat-Tail Bootstrap POP (`emp_pop`)** and Yang-Zhang Forecast Volatility VRP.
-
-5. **Stage 5 & 6 — Automated Event Radar, Unified Desktop/Mobile Workstation & Cloud Sync**
-   - `python src/collectors/auto_catalysts.py` & `python src/dashboard/build_dashboard.py`: Builds `reports/dashboard_latest.html`, `reports/dashboard_data_latest.json`, and syncs `android-app/app/src/main/assets/mobile_dashboard.html`.
-   - `.github/workflows/daily_premarket.yml`: Cloud-hosted GitHub Actions schedule running every weekday at `08:30 America/New_York` even when local PC is powered off.
+1. **Stage 1 — 72-Asset US Stock & Liquid Macro/Sector ETF Collection**
+   - `python src/collectors/run_collect.py --markets US --no-futu`: Collects 60 liquid US equities + 12 zero-earnings-risk ETFs (`SPY, QQQ, IWM, SMH, XLK, XLF, XLE, XLV, XLI, XLY, GLD, TLT`) + `^VIX` & `^TNX` benchmarks.
+2. **Stage 2 — Bidirectional Cross-Sectional Factor Model (`v5_bidirectional_us_convexity`)**
+   - `python src/screener/trend_screener.py --universe watchlist`: Identifies top `BULL_ALPHA` leaders (for `Bull Call Debit Spreads`) and bottom `BEAR_SHORT` structural breakdowns (for `Bear Put Debit Spreads`) with a 7-day pre-earnings embargo.
+3. **Stage 3 — 100% Positive-Skew Debit Spread Desk (`v5_positive_skew_debit_only`)**
+   - `python src/options/premium_scanner.py --all-us`: Completely bans short-premium strategies; constructs `Bull Call` & `Bear Put` Debit Spreads (`Max Profit >= 1.20x Max Loss`, `debit <= $240` for Tier 1) with slippage-adjusted fills, 3-year empirical touch POP, GTC `+85%` TP / `-50%` SL prices, and `14-DTE` roll dates.
+4. **Stage 4 — 2-Year Walk-Forward $8,000 Barbell Backtester & Spread Basket Allocator**
+   - `python src/backtest/engine.py --all-watchlist`: Simulates 75%+ T-bill cash + <=25% uncorrelated Debit Spreads over 504 trading days and builds today's optimal uncorrelated Barbell basket.
+5. **Stage 5 & 6 — Automated Event Radar, 1-Tap Position Tracker UI & Cloud Sync**
+   - `python src/collectors/auto_catalysts.py` & `python src/dashboard/build_dashboard.py`: Generates desktop & Android HTML/JSON with persistent `localStorage` 1-tap position tracking and daily exit/14-DTE roll alerts.
+   - `.github/workflows/daily_premarket.yml`: Cloud-hosted GitHub Actions schedule at `08:30 America/New_York` Mon–Fri.

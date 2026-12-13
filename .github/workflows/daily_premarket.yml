@@ -1,4 +1,4 @@
-name: US Pre-Market Institutional QuantPulse v4 Sync
+name: US Pre-Market Barbell Convexity Desk v5 Sync
 
 on:
   schedule:
@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  quant-v4-update:
+  quant-v5-barbell:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -46,38 +46,38 @@ jobs:
         if: steps.tz_check.outputs.run == 'true'
         run: pip install --upgrade pip && pip install "pandas>=2.0.0" "numpy>=1.24.0" "yfinance>=0.2.40" "requests>=2.31.0"
 
-      - name: Stage 1 - Collect 70 US/HK Equities & 5 Macro Regime Benchmarks
+      - name: Stage 1 - Collect 72 US Equities & Liquid Macro/Sector ETFs
         if: steps.tz_check.outputs.run == 'true'
-        run: python src/collectors/run_collect.py --markets US HK --no-futu
+        run: python src/collectors/run_collect.py --markets US --no-futu
 
-      - name: Stage 2 - Run Cross-Sectional Residual Momentum & QARP Factor Model
+      - name: Stage 2 - Run v5 Bidirectional Cross-Sectional Factor Screener
         if: steps.tz_check.outputs.run == 'true'
-        run: python src/screener/trend_screener.py --universe watchlist --markets US HK --date ${{ steps.tz_check.outputs.run_date }}
+        run: python src/screener/trend_screener.py --universe watchlist --date ${{ steps.tz_check.outputs.run_date }}
 
-      - name: Stage 3 - Run Walk-Forward Portfolio Backtest & Risk-Parity Allocator
-        if: steps.tz_check.outputs.run == 'true'
-        run: python src/backtest/engine.py --all-watchlist --date ${{ steps.tz_check.outputs.run_date }}
-
-      - name: Stage 4 - Scan All 60 US Option Chains (Slippage-Net + Empirical Fat-Tail EV)
+      - name: Stage 3 - Scan 72 US Option Chains for Positive-Skew Debit Spreads (MaxP > MaxL)
         if: steps.tz_check.outputs.run == 'true'
         run: python src/options/premium_scanner.py --all-us --date ${{ steps.tz_check.outputs.run_date }}
 
-      - name: Stage 5 - Auto-Synthesize Corporate Earnings/Dividend & Macro Catalysts
+      - name: Stage 4 - Run Walk-Forward $8k Barbell Backtest & Build Live Spread Basket
+        if: steps.tz_check.outputs.run == 'true'
+        run: python src/backtest/engine.py --all-watchlist --date ${{ steps.tz_check.outputs.run_date }}
+
+      - name: Stage 5 - Auto-Synthesize Corporate Earnings Embargo & Macro Catalysts
         if: steps.tz_check.outputs.run == 'true'
         run: python src/collectors/auto_catalysts.py --date ${{ steps.tz_check.outputs.run_date }}
 
-      - name: Stage 6 - Build Institutional v4 HTML & Mobile Live JSON Payload
+      - name: Stage 6 - Build v5 Barbell HTML & Mobile Live JSON Payload
         if: steps.tz_check.outputs.run == 'true'
         run: python src/dashboard/build_dashboard.py --date ${{ steps.tz_check.outputs.run_date }}
 
       - name: Commit & Push Lightweight Live JSON/HTML for QuantPulse Android App
         if: steps.tz_check.outputs.run == 'true'
         run: |
-          git config user.name "QuantPulse-v4-Bot"
+          git config user.name "QuantPulse-v5-Bot"
           git config user.email "quantpulse-bot@users.noreply.github.com"
           git add reports/dashboard_data_latest.json reports/dashboard_latest.html
           if ! git diff --cached --quiet; then
-            git commit -m "chore(v4-cloud): automated pre-market QuantPulse sync (${{ steps.tz_check.outputs.run_date }})"
+            git commit -m "chore(v5-cloud): automated pre-market Barbell Debit Spread sync (${{ steps.tz_check.outputs.run_date }})"
             git pull --rebase origin main
             git push origin main
           else

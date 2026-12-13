@@ -1,5 +1,5 @@
 {
-  "project_name": "Institutional Quant & Vol Desk v4",
+  "project_name": "Institutional US Barbell Convexity Desk v5",
   "timezone": "Asia/Hong_Kong",
   "paths": {
     "db_path": "data/quant_data.db",
@@ -13,20 +13,19 @@
   "data_collection": {
     "history_days": 1100,
     "macro_benchmarks": [
-      {"symbol": "SPY", "market": "BENCHMARK", "yfinance_ticker": "SPY", "name": "S&P 500 ETF"},
-      {"symbol": "QQQ", "market": "BENCHMARK", "yfinance_ticker": "QQQ", "name": "Nasdaq 100 ETF"},
+      {"symbol": "SPY", "market": "US", "yfinance_ticker": "SPY", "name": "SPDR S&P 500 ETF"},
+      {"symbol": "QQQ", "market": "US", "yfinance_ticker": "QQQ", "name": "Invesco QQQ Nasdaq 100"},
       {"symbol": "VIX", "market": "BENCHMARK", "yfinance_ticker": "^VIX", "name": "CBOE Volatility Index"},
-      {"symbol": "TNX", "market": "BENCHMARK", "yfinance_ticker": "^TNX", "name": "US 10Y Treasury Yield"},
-      {"symbol": "2800.HK", "market": "BENCHMARK", "yfinance_ticker": "2800.HK", "name": "Tracker Fund of HK"}
+      {"symbol": "TNX", "market": "BENCHMARK", "yfinance_ticker": "^TNX", "name": "US 10Y Treasury Yield"}
     ],
     "yfinance": {
       "enabled": true,
       "auto_adjust": true,
-      "hk_fallback_when_futu_unavailable": true,
+      "hk_fallback_when_futu_unavailable": false,
       "fundamental_workers": 8
     },
     "futu_openapi": {
-      "enabled": true,
+      "enabled": false,
       "host": "127.0.0.1",
       "port": 11111,
       "orderbook_levels": 10,
@@ -34,60 +33,73 @@
     }
   },
   "screening": {
-    "model_version": "v4_cross_sectional_residual_qarp",
+    "model_version": "v5_bidirectional_us_convexity",
     "market_cap_min": 2000000000,
     "market_cap_max": 10000000000000,
     "ma_short": 50,
     "ma_mid": 150,
     "ma_long": 200,
-    "alpha_pass_percentile": 72.0,
-    "alpha_watch_percentile": 55.0,
+    "bull_alpha_percentile": 70.0,
+    "bear_short_percentile": 28.0,
     "max_overextension_above_ma50_pct": 16.0,
     "max_rsi_for_new_long": 74.0,
-    "earnings_embargo_days": 5,
+    "min_rsi_for_new_short": 30.0,
+    "earnings_embargo_days": 7,
     "factor_weights": {
-      "residual_momentum": 0.35,
-      "quality_qarp": 0.25,
+      "residual_momentum": 0.38,
+      "quality_qarp": 0.22,
       "pullback_structure": 0.25,
       "vol_contraction_liquidity": 0.15
     },
     "liquidity_filter": {
       "avg_turnover_window_days": 20,
-      "min_avg_daily_turnover_usd": 50000000,
-      "min_avg_daily_turnover_hkd": 100000000
+      "min_avg_daily_turnover_usd": 50000000
     }
   },
   "portfolio": {
-    "reference_capital_usd": 100000.0,
-    "target_annual_vol": 0.14,
-    "max_positions": 12,
-    "max_single_weight": 0.12,
-    "max_sector_weight": 0.25,
+    "strategy_mode": "barbell_debit_spreads",
+    "reference_capital_usd": 8000.0,
+    "cash_floor_pct": 75.0,
+    "active_options_budget_pct": 25.0,
+    "max_concurrent_spreads": 6,
+    "max_debit_per_spread_usd": 240.0,
+    "min_debit_per_spread_usd": 45.0,
+    "max_sector_spreads": 2,
     "max_pairwise_corr": 0.78,
-    "rebalance_frequency_days": 10,
-    "chandelier_atr_mult": 2.8
+    "rebalance_frequency_days": 14,
+    "gtc_take_profit_pct": 0.85,
+    "gtc_stop_loss_pct": 0.50,
+    "roll_exit_dte": 14
   },
   "backtest": {
-    "strategy_version": "v4_walkforward_risk_parity",
+    "strategy_version": "v5_barbell_bidirectional_debit",
     "lookback_trading_days": 504,
-    "initial_capital": 100000.0,
+    "initial_capital": 8000.0,
     "commission_rate": 0.001,
     "slippage_rate": 0.0005,
     "risk_free_rate_annual": 0.042,
     "atr_period": 14,
     "stop_loss_atr_multiplier": 2.8,
     "ma50_exit_buffer_atr": 0.8,
-    "use_fixed_take_profit_cap": false,
     "take_profit_rr_ratio": 2.5,
     "reentry_cooldown_days": 5,
     "max_holding_days": 180
   },
   "options": {
-    "model_version": "v4_vol_desk_empirical_fattail",
+    "model_version": "v5_positive_skew_debit_only",
+    "positive_skew_debit_only": true,
     "scan_all_us_watchlist": true,
-    "max_csp_underlying_price": 120.0,
-    "max_leg_spread_pct": 12.0,
-    "min_leg_open_interest": 100,
+    "ideal_dte": 38,
+    "min_dte": 25,
+    "max_dte": 52,
+    "roll_exit_dte": 14,
+    "min_reward_risk_ratio": 1.20,
+    "max_debit_1c_tier1_usd": 240.0,
+    "max_debit_1c_hard_usd": 360.0,
+    "gtc_tp_gain_mult": 0.85,
+    "gtc_sl_loss_mult": 0.50,
+    "max_leg_spread_pct": 14.0,
+    "min_leg_open_interest": 80,
     "slippage_spread_fraction": 0.15,
     "commission_per_leg_usd": 0.65
   }

@@ -173,13 +173,14 @@ class YFinanceCollector:
                 raise RuntimeError(f"Empty fundamentals dict for {ticker}")
 
             next_earnings = None
-            try:
-                cal = tk.calendar
-                if isinstance(cal, dict) and "Earnings Date" in cal and cal["Earnings Date"]:
-                    ed = cal["Earnings Date"]
-                    next_earnings = _epoch_to_date(ed[0] if isinstance(ed, (list, tuple)) else ed)
-            except Exception:
-                pass
+            if str(info.get("quoteType", "")).upper() != "ETF":
+                try:
+                    cal = tk.calendar
+                    if isinstance(cal, dict) and "Earnings Date" in cal and cal["Earnings Date"]:
+                        ed = cal["Earnings Date"]
+                        next_earnings = _epoch_to_date(ed[0] if isinstance(ed, (list, tuple)) else ed)
+                except Exception:
+                    pass
 
             ex_div = _epoch_to_date(info.get("exDividendDate"))
             return {
@@ -187,7 +188,7 @@ class YFinanceCollector:
                 "market": market.upper(),
                 "as_of_date": datetime.now().strftime("%Y-%m-%d"),
                 "currency": info.get("currency", "USD" if market.upper() == "US" else "HKD"),
-                "market_cap": _safe_float(info.get("marketCap")),
+                "market_cap": _safe_float(info.get("marketCap") or info.get("totalAssets") or info.get("netAssets")),
                 "pe_ttm": _safe_float(info.get("trailingPE")),
                 "forward_pe": _safe_float(info.get("forwardPE")),
                 "pb_ratio": _safe_float(info.get("priceToBook")),

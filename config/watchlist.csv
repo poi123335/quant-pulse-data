@@ -1,4 +1,16 @@
 symbol,market,name,sector,futu_code,yfinance_ticker,enabled
+SPY,US,SPDR S&P 500 ETF,Macro ETF,US.SPY,SPY,true
+QQQ,US,Invesco QQQ Nasdaq 100,Macro ETF,US.QQQ,QQQ,true
+IWM,US,iShares Russell 2000 ETF,Macro ETF,US.IWM,IWM,true
+SMH,US,VanEck Semiconductor ETF,Sector ETF,US.SMH,SMH,true
+XLK,US,Technology Select Sector ETF,Sector ETF,US.XLK,XLK,true
+XLF,US,Financial Select Sector ETF,Sector ETF,US.XLF,XLF,true
+XLE,US,Energy Select Sector ETF,Sector ETF,US.XLE,XLE,true
+XLV,US,Health Care Select Sector ETF,Sector ETF,US.XLV,XLV,true
+XLI,US,Industrial Select Sector ETF,Sector ETF,US.XLI,XLI,true
+XLY,US,Consumer Discretionary ETF,Sector ETF,US.XLY,XLY,true
+GLD,US,SPDR Gold Shares ETF,Safe-Haven ETF,US.GLD,GLD,true
+TLT,US,iShares 20+ Year Treasury ETF,Safe-Haven ETF,US.TLT,TLT,true
 AAPL,US,Apple Inc,Technology,US.AAPL,AAPL,true
 MSFT,US,Microsoft Corp,Technology,US.MSFT,MSFT,true
 NVDA,US,NVIDIA Corp,Semiconductors,US.NVDA,NVDA,true
@@ -59,13 +71,3 @@ CSCO,US,Cisco Systems,Technology,US.CSCO,CSCO,true
 CRWD,US,CrowdStrike Holdings,Technology,US.CRWD,CRWD,true
 MRK,US,Merck & Co Inc,Healthcare,US.MRK,MRK,true
 CAT,US,Caterpillar Inc,Industrials,US.CAT,CAT,true
-0700.HK,HK,Tencent Holdings,Internet,HK.00700,0700.HK,true
-9988.HK,HK,Alibaba Group,E-Commerce,HK.09988,9988.HK,true
-1810.HK,HK,Xiaomi Corp,Technology,HK.01810,1810.HK,true
-1211.HK,HK,BYD Company,Consumer Discretionary,HK.01211,1211.HK,true
-0005.HK,HK,HSBC Holdings,Financials,HK.00005,0005.HK,true
-0388.HK,HK,HKEX,Financials,HK.00388,0388.HK,true
-0941.HK,HK,China Mobile,Telecom,HK.00941,0941.HK,true
-0883.HK,HK,CNOOC Ltd,Energy,HK.00883,0883.HK,true
-0939.HK,HK,CCB,Financials,HK.00939,0939.HK,true
-2318.HK,HK,Ping An Insurance,Financials,HK.02318,2318.HK,true

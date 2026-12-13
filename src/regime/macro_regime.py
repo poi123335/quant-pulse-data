@@ -197,21 +197,21 @@ def evaluate_live_macro_regime(storage: QuantStorage) -> dict[str, Any]:
         target_vol_pct = 14.0
         playbook_zh = (
             f"SPY 企穩長期牛熊線 MA200 ({spy_p200:+.1f}%) 上方且 VIX {vix_val} 溫和；"
-            "總風險敞口開放至 95%，主攻 Top-Quartile 殘差動能 + 盈餘質量領漲股（含拉回 MA50 買點）。"
+            "槓鈴策略：75% 本金穩守貨幣基金收息，25% 期權倉主攻強勢領漲股 Bull Call Spread（賺大過蝕），配 1 張 Bear Put 防黑天鵝。"
         )
     elif us_regime == "RISK_OFF":
-        label_zh = "Risk-Off 高波恐慌避險態"
-        target_vol_pct = 7.0
+        label_zh = "Risk-Off 高波下跌進攻／避險態"
+        target_vol_pct = 9.0
         playbook_zh = (
-            f"系統性風險升溫（VIX {vix_val}，SPY 跌穿 MA200 {spy_p200:+.1f}%、20日實現波幅 {spy_yz}%）；"
-            "強制收縮正股總倉位上限至 25%（75% 國債現金避險），嚴禁左側接飛刀及裸賣短倉 Put！"
+            f"美股破位警報（VIX {vix_val}，SPY 跌穿 MA200 {spy_p200:+.1f}%、20日波幅 {spy_yz}%）；"
+            "槓鈴策略：75% 本金鎖定現金零回撤，25% 期權倉自動翻空主攻弱勢破位股 Bear Put Spread 賺跌市波段，僅對黃金/美債或極強防禦股開 Bull Call！"
         )
     else:
-        label_zh = "Neutral / Chop 震盪分化精選態"
-        target_vol_pct = 10.5
+        label_zh = "Neutral / Chop 雙向多空對沖態"
+        target_vol_pct = 11.0
         playbook_zh = (
-            f"指數處於震盪過渡期（SPY 距 MA50 {spy_p50:+.1f}%、距 MA200 {spy_p200:+.1f}%，VIX {vix_val}）；"
-            "正股總倉位上限控制於 68%，嚴禁追高超買股，聚焦高質量龍頭拉回與正 EV 控險期權價差。"
+            f"美股處於震盪分化期（SPY 距 MA50 {spy_p50:+.1f}%、距 MA200 {spy_p200:+.1f}%，VIX {vix_val}）；"
+            "槓鈴策略：75% 保本收息，25% 期權倉均衡配對「最強領漲股 Bull Call Spread ＋ 最弱破位股 Bear Put Spread」雙向捕捉分化行情。"
         )
 
     return {
