@@ -62,17 +62,19 @@ def bs_prob_below(spot: float, level: float, t_years: float, iv: float, r: float
 
 def bs_greeks(spot: float, strike: float, t_years: float, iv: float, r: float = 0.042, opt_type: str = "call") -> dict[str, float]:
     if spot <= 0 or strike <= 0 or t_years <= 0 or iv <= 0.01:
-        return {"delta": 0.0, "theta_day": 0.0}
+        return {"delta": 0.0, "theta_day": 0.0, "theo": 0.0}
     vol_sqrt_t = iv * math.sqrt(t_years)
     d1 = (math.log(spot / strike) + (r + 0.5 * iv * iv) * t_years) / vol_sqrt_t
     d2 = d1 - vol_sqrt_t
     if opt_type == "put":
         delta = _norm_cdf(d1) - 1.0
         theta_ann = -(spot * _norm_pdf(d1) * iv) / (2.0 * math.sqrt(t_years)) + r * strike * math.exp(-r * t_years) * _norm_cdf(-d2)
+        theo = max(0.0, strike * math.exp(-r * t_years) * _norm_cdf(-d2) - spot * _norm_cdf(-d1))
     else:
         delta = _norm_cdf(d1)
         theta_ann = -(spot * _norm_pdf(d1) * iv) / (2.0 * math.sqrt(t_years)) - r * strike * math.exp(-r * t_years) * _norm_cdf(d2)
-    return {"delta": round(delta, 3), "theta_day": round(theta_ann / 365.0, 4)}
+        theo = max(0.0, spot * _norm_cdf(d1) - strike * math.exp(-r * t_years) * _norm_cdf(d2))
+    return {"delta": round(delta, 3), "theta_day": round(theta_ann / 365.0, 4), "theo": round(theo, 3)}
 
 
 def compute_vol_and_empirical_dist(ohlcv: pd.DataFrame) -> dict[str, Any]:
@@ -310,6 +312,11 @@ def _search_optimal_debit_spread(
             if exec_debit < 0.35:
                 continue
 
+            # Institutional No-Arbitrage Stale-Quote Filter: reject asynchronous/stale lastPrice combinations!
+            bs_spread_theo = max(0.10, float(long_leg.get("theo", 0.0)) - float(short_leg.get("theo", 0.0)))
+            if exec_debit < bs_spread_theo * 0.76 or exec_debit > bs_spread_theo * 1.32:
+                continue
+
             debit_1c = round(exec_debit * 100.0 + 0.5 * rt_comm, 2)
             if debit_1c > hard_cap:
                 continue
@@ -319,7 +326,7 @@ def _search_optimal_debit_spread(
                 continue
             max_profit_1c = round(gross_max_p * 100.0 - 0.5 * rt_comm, 2)
             rr = round(max_profit_1c / debit_1c, 2)
-            if rr < min_rr:
+            if rr < min_rr or rr > 3.20:
                 continue
 
             iv_eff = max(0.12, (long_leg["iv_pct"] + short_leg["iv_pct"]) / 200.0)
