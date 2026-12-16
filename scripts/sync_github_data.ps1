@@ -25,7 +25,8 @@ if (-not ($Remotes -contains $Remote)) {
 git add reports/dashboard_data_latest.json reports/dashboard_latest.html
 $Diff = git diff --cached --name-only
 if ($Diff) {
-    git commit -m "chore(data): daily pre-market dashboard data sync ($Today)"
+    git commit -m "chore(v5-data): daily Barbell Debit Spread sync ($Today)"
+    git pull --rebase --autostash $Remote $Branch
     git push $Remote $Branch
     Write-Host "[$Today] Pushed latest dashboard_data_latest.json to $Remote/$Branch." -ForegroundColor Green
 } else {

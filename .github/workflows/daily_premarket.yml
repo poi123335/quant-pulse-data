@@ -2,20 +2,25 @@ name: US Pre-Market Barbell Convexity Desk v5 Sync
 
 on:
   schedule:
-    # 08:30 AM America/New_York during EDT (UTC-4) and EST (UTC-5)
-    - cron: "30 12 * * 1-5"
+    # Run 1: Pre-Market / Early Open (13:30 UTC = 08:30 EST / 09:30 EDT -> 21:30 HKT)
     - cron: "30 13 * * 1-5"
+    # Run 2: Live Options Bid/Ask Open (14:50 UTC = 09:50 EST / 10:50 EDT -> 22:50 HKT)
+    - cron: "50 14 * * 1-5"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: quantpulse-v5-sync
+  cancel-in-progress: false
+
 jobs:
   quant-v5-barbell:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: Check exact 08:30 America/New_York hour (DST-aware)
+      - name: Resolve America/New_York trading date (resilient to GitHub cron delay)
         id: tz_check
         run: |
           python3 - << 'EOF'
@@ -24,7 +29,8 @@ jobs:
           from zoneinfo import ZoneInfo
           event = os.environ.get("GITHUB_EVENT_NAME", "")
           ny_now = datetime.now(ZoneInfo("America/New_York"))
-          should_run = (event != "schedule") or (ny_now.hour == 8)
+          # Always run on weekday or manual dispatch (never skip when GitHub queues cron past :59)
+          should_run = (event != "schedule") or (ny_now.weekday() < 5)
           print(f"Event={event}, NY_Time={ny_now.isoformat()}, should_run={should_run}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
               fh.write(f"run={'true' if should_run else 'false'}\n")
@@ -77,8 +83,8 @@ jobs:
           git config user.email "quantpulse-bot@users.noreply.github.com"
           git add reports/dashboard_data_latest.json reports/dashboard_latest.html
           if ! git diff --cached --quiet; then
-            git commit -m "chore(v5-cloud): automated pre-market Barbell Debit Spread sync (${{ steps.tz_check.outputs.run_date }})"
-            git pull --rebase origin main
+            git commit -m "chore(v5-cloud): automated Barbell Debit Spread sync (${{ steps.tz_check.outputs.run_date }})"
+            git pull --rebase --autostash origin main
             git push origin main
           else
             echo "No changes in dashboard_data_latest.json."

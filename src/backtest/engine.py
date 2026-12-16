@@ -473,6 +473,7 @@ def run_walkforward_barbell_backtest(
     spy_series: list[float] = []
     exp_series: list[float] = []
     reg_series: list[str] = []
+    last_rebal_iso_week: tuple[int, int] = (-1, -1)
 
     for step_k, idx in enumerate(range(start_idx, len(cal_dates))):
         dt = cal_dates[idx]
@@ -537,8 +538,15 @@ def run_walkforward_barbell_backtest(
         open_spreads = still_open
         total_eq_before_entry = cash + active_mark_value
 
-        # 3) Every 5 trading days, deploy available 25% Barbell Options Budget into fresh uncorrelated signals (using strictly t-1 data!)
-        if step_k % 5 == 0 and len(open_spreads) < max_spreads:
+        # 3) Calendar-anchored weekly mid-week deployment (Wednesday, or Thursday on holiday weeks)
+        # Avoids sliding-window `step_k % 5` phase drift across daily updates (strictly using t-1 data!)
+        dt_ts = pd.Timestamp(dt)
+        iso_cal = dt_ts.isocalendar()
+        cur_iso_week = (int(iso_cal[0]), int(iso_cal[1]))
+        is_rebal_day = (cur_iso_week != last_rebal_iso_week) and (dt_ts.weekday() >= 2)
+        if is_rebal_day:
+            last_rebal_iso_week = cur_iso_week
+        if is_rebal_day and len(open_spreads) < max_spreads:
             max_opt_dollars = total_eq_before_entry * opt_budget_frac
             avail_opt_dollars = max_opt_dollars - active_mark_value
             per_ticket_cap = min(240.0, max(120.0, total_eq_before_entry * 0.032))
