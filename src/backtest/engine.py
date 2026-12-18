@@ -781,11 +781,14 @@ def build_live_barbell_portfolio(
             "allocations": [],
         }
 
-    # Filter eligible +EV, non-earnings, budget-compliant debit spreads (v5.1: NEVER force NEUTRAL_SKIP/WATCH_PULLBACK stocks into basket; hold extra cash instead!)
+    # Filter eligible +EV, non-earnings, budget-compliant debit spreads (v5.1: strict directional alignment — NEVER flip a BEAR_SHORT stock into a Bull Call or vice versa!)
     eligible = [
         o for o in opt_raw
         if o.get("tier") in ("TIER_1", "TIER_2")
-        and (o.get("tier") == "TIER_1" or bool(o.get("passed_screen", False)) or bool(o.get("is_etf", False)))
+        and (
+            (o.get("primary_payoff_type") == "DEBIT_BULL" and (o.get("inst_action") == "BULL_ALPHA" or (bool(o.get("is_etf")) and float(o.get("alpha_percentile", 50)) >= 55.0)))
+            or (o.get("primary_payoff_type") == "DEBIT_BEAR" and (o.get("inst_action") == "BEAR_SHORT" or (bool(o.get("is_etf")) and float(o.get("alpha_percentile", 50)) <= 48.0)))
+        )
         and not o.get("earnings_before_exp", False)
         and float(o.get("primary_ev_1c", 0)) > 0
         and float(o.get("primary_capital_1c", 9999)) <= max_debit_ticket

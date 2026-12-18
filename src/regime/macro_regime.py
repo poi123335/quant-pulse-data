@@ -93,9 +93,12 @@ def compute_historical_regime_series(
         vr = float(row.vix_ratio20) if pd.notna(row.vix_ratio20) else 1.0
         yz = float(row.spy_yz20) if pd.notna(row.spy_yz20) else 0.16
 
-        # Institutional 3-state transition rules:
-        # 1) RISK_OFF: Systemic stress (VIX >= 28) OR broken 200d secular trend confirmed by elevated vol (VIX >= 21 or YZ20 >= 22%)
-        if vix >= 28.0 or (px < m200 and (vix >= 21.0 or yz >= 0.22)) or (vr >= 1.38 and px < m50 and vix >= 23.0):
+        ret1d = float(row.spy_ret) if pd.notna(row.spy_ret) else 0.0
+
+        # Institutional 3-state transition rules (v5.1 Vol-Crush & Short-Squeeze De-escalation):
+        # Never stay locked in backward-looking YZ20 RISK_OFF when forward-looking VIX drops < 21 or collapses < 0.92x VIX_MA20 (V-bottom squeeze!)
+        vol_expanding_or_elevated = (vix >= 21.5 and vr >= 0.93) or (yz >= 0.22 and vix >= 21.0 and vr >= 0.92 and ret1d < 0.018)
+        if vix >= 28.0 or (px < m200 and vol_expanding_or_elevated) or (vr >= 1.35 and px < m50 and vix >= 23.0):
             regimes.append("RISK_OFF")
             exposures.append(0.25)
         # 2) RISK_ON: Intact rising 200d secular bull market (including constructive bull pullbacks to MA50!) with VIX < 23.5
