@@ -182,6 +182,8 @@ def main() -> None:
         use_futu=not args.no_futu,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if len(result.get("collected", [])) < 10 or not any(b.get("symbol") == "SPY" for b in result.get("benchmarks", [])):
+        raise SystemExit("CRITICAL: Market data collection incomplete (network/sandbox blocked). Aborting to prevent stale data overwrite.")
 
 
 if __name__ == "__main__":

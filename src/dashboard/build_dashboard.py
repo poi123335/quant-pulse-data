@@ -172,7 +172,7 @@ __EXTRA_HEAD__
           <div class="border-t border-[var(--border)] pt-3 space-y-1.5 text-xs text-[var(--muted-foreground)] leading-relaxed">
             <div class="font-semibold text-[var(--foreground)]">香港時區免捱夜 3 步曲：</div>
             <div>1. <b>開倉限價單</b>：美股開市後按「實盤淨付」掛 Combo 限價單買入價差（最大虧損完全封頂）。</div>
-            <div>2. <b>即掛 GTC 雙向單</b>：成交後即掛 <b>GTC 止盈單 (+85%)</b> 及 <b>GTC 截半止蝕提示 (-50%)</b>，熄機瞓覺。</div>
+            <div>2. <b>即掛 GTC 雙向單</b>：成交後即掛 <b>GTC 波段止盈單 (+55%)</b> 及 <b>GTC 截損提示 (-40%)</b>，熄機瞓覺。</div>
             <div>3. <b>剩 14 日換月</b>：若去到「14日換月日」仍未入價獲利，主動平倉收回殘值，絕不死坐最後兩週。</div>
           </div>
         </div>
@@ -490,7 +490,7 @@ __DATA_INIT_BLOCK__
       }
       // 4) Underlying Trend Reversal Warning
       if ((isBull && liveSpot < Math.min(pos.entry_spot * 0.955, ma50 * 0.975)) || (!isBull && liveSpot > Math.max(pos.entry_spot * 1.045, ma50 * 1.025))) {
-        return { level: "SL", cls: "text-[var(--error)] border-[var(--error)]", tag: "趨勢破位止蝕", msg: `現價 $${fmt(liveSpot)} 已反向破位，請檢查 GTC -50% 止蝕單 ($${pos.gtc_sl_sh}) 嚴格截損保護本金！`, liveSpot, remDte };
+        return { level: "SL", cls: "text-[var(--error)] border-[var(--error)]", tag: "趨勢破位止蝕", msg: `現價 $${fmt(liveSpot)} 已反向破位，請檢查 GTC -40% 止蝕單 ($${pos.gtc_sl_sh}) 嚴格截損保護本金！`, liveSpot, remDte };
       }
       const movePct = ((liveSpot - pos.entry_spot) / Math.max(0.01, pos.entry_spot)) * 100 * (isBull ? 1 : -1);
       return { level: "HOLD", cls: "text-[var(--primary)] border-[var(--border)]", tag: `順勢持有 (${remDte}D)`, msg: `現價 $${fmt(liveSpot)}（順向變動 ${movePct >= 0 ? '+' : ''}${fmt(movePct, 1)}%），續掛 GTC 止盈 $${pos.gtc_tp_sh} / 止蝕 $${pos.gtc_sl_sh}（換月日 ${pos.roll_exit_date}）。`, liveSpot, remDte };
@@ -603,7 +603,7 @@ __DATA_INIT_BLOCK__
             <span class="text-xs font-mono text-[var(--success)]">博最高 +$${fmt(tp.max_potential_profit_usd ?? 0, 0)}</span>
           </div>
           <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono">
-            共 ${allocs.length} 張去重價差 · GTC -50% 截損風險僅 ~$${fmt(tp.gtc_truncated_risk_usd ?? 0, 0)}
+            共 ${allocs.length} 張去重價差 · GTC -40% 截損風險僅 ~$${fmt(tp.gtc_truncated_risk_usd ?? 0, 0)}
           </div>
         </div>
 
@@ -683,7 +683,7 @@ __DATA_INIT_BLOCK__
         <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
           <div class="flex justify-between"><span>保本貨幣基金底盤 (~4.2%息)</span><span class="font-mono font-bold text-[var(--success)]">$${fmt(cashUsd, 0)} (${fmt(cashPct, 1)}%)</span></div>
           <div class="flex justify-between"><span>雙向買方期權封頂總投入</span><span class="font-mono font-bold text-[var(--primary)]">$${fmt(runningDebit, 0)} (${fmt(optPct, 1)}%)</span></div>
-          <div class="flex justify-between"><span>若全觸 GTC -50% 實質總風險</span><span class="font-mono text-[var(--warning)]">-$${fmt(runningSl, 0)} (-${fmt((runningSl / userCap) * 100, 1)}%)</span></div>
+          <div class="flex justify-between"><span>若全觸 GTC -40% 實質總風險</span><span class="font-mono text-[var(--warning)]">-$${fmt(runningSl, 0)} (-${fmt((runningSl / userCap) * 100, 1)}%)</span></div>
           <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span>全部達標最高總淨利潤</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(runningMaxP, 0)} (+${fmt((runningMaxP / userCap) * 100, 1)}%)</span></div>
           <div class="w-full h-2.5 rounded-full bg-[var(--secondary)] overflow-hidden flex mt-1">
             <div style="width:${cashPct}%;background:var(--success)"></div>
@@ -779,8 +779,8 @@ __DATA_INIT_BLOCK__
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
           <div class="text-xs text-[var(--muted-foreground)]">GTC 免捱夜止蝕保護</div>
-          <div class="mt-1.5 text-xl font-bold font-mono text-[var(--warning)]">-50% 截半止蝕</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)]">$200 單實質止蝕僅 ~$100 (佔$8k倉 1.2%)</div>
+          <div class="mt-1.5 text-xl font-bold font-mono text-[var(--warning)]">-40% 嚴格截損</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)]">$200 單實質止蝕僅 ~$80 (佔$8k倉 1.0%)</div>
         </div>`;
 
       const sel = document.getElementById("optSymbolSelect");
@@ -840,8 +840,8 @@ __DATA_INIT_BLOCK__
         </div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">開倉封頂總成本 (Max Loss)</span><span class="font-mono font-semibold">$${fmt(sp.max_risk_1c * qty, 0)} ($${sp.debit_per_share}/股)</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">到期最高淨利潤 (Max Profit)</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(sp.max_profit_1c * qty, 0)} (R:R ${fmt(sp.reward_risk_ratio, 2)}x)</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 自動止盈限價 (+85%)</span><span class="font-mono font-bold text-[var(--success)]">$${sp.gtc_tp_per_share}/股 (賺 +$${fmt(sp.managed_tp_1c * qty, 0)})</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 截半止蝕觸發 (-50%)</span><span class="font-mono font-bold text-[var(--error)]">$${sp.gtc_sl_per_share}/股 (實蝕 -$${fmt(sp.managed_sl_1c * qty, 0)})</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 波段止盈限價 (+55%)</span><span class="font-mono font-bold text-[var(--success)]">$${sp.gtc_tp_per_share}/股 (賺 +$${fmt(sp.managed_tp_1c * qty, 0)})</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 截損觸發 (-40%)</span><span class="font-mono font-bold text-[var(--error)]">$${sp.gtc_sl_per_share}/股 (實蝕 -$${fmt(sp.managed_sl_1c * qty, 0)})</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">14DTE 換月日 / 打和價</span><span class="font-mono">${sp.roll_exit_date} / $${sp.breakeven}</span></div>
         <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">扣佣滑淨 EV / 3年觸價勝率</span><span class="font-mono font-bold ${sp.managed_ev_1c > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${sp.managed_ev_1c >= 0 ? '+' : ''}$${fmt(sp.managed_ev_1c * qty, 0)} / ${sp.emp_touch_pop}%</span></div>`;
       document.getElementById("optSimReason").textContent = `${isBull ? '順勢買升' : '破位買跌'}：${o.rec_reason}`;

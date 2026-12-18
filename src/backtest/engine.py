@@ -781,10 +781,11 @@ def build_live_barbell_portfolio(
             "allocations": [],
         }
 
-    # Filter eligible +EV, non-earnings, budget-compliant debit spreads
+    # Filter eligible +EV, non-earnings, budget-compliant debit spreads (v5.1: NEVER force NEUTRAL_SKIP/WATCH_PULLBACK stocks into basket; hold extra cash instead!)
     eligible = [
         o for o in opt_raw
         if o.get("tier") in ("TIER_1", "TIER_2")
+        and (o.get("tier") == "TIER_1" or bool(o.get("passed_screen", False)) or bool(o.get("is_etf", False)))
         and not o.get("earnings_before_exp", False)
         and float(o.get("primary_ev_1c", 0)) > 0
         and float(o.get("primary_capital_1c", 9999)) <= max_debit_ticket

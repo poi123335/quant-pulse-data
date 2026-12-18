@@ -453,19 +453,19 @@ def run_screening(
         if has_earn_embargo:
             fail_reasons.append(f"earnings_embargo ({dte_earn}d to {row['next_earnings_date']})")
 
-        # 1) Bull Call Spread Eligibility
+        # 1) Bull Call Spread Eligibility (healthy pullback/consolidation above MA200 — block extended spikes)
         bull_reasons = list(fail_reasons)
-        if row["pct_above_ma50"] > max_overext:
-            bull_reasons.append(f"overextended (+{row['pct_above_ma50']:.1f}% > +{max_overext:.0f}%)")
-        if row["rsi14"] > max_rsi_long:
-            bull_reasons.append(f"rsi_overbought ({row['rsi14']:.1f})")
-        if row["close"] < row["ma200"] * 0.98:
+        if row["pct_above_ma50"] > max_overext or row["pct_above_ma50"] < -4.0:
+            bull_reasons.append(f"outside_ma50_pullback_zone ({row['pct_above_ma50']:+.1f}%)")
+        if row["rsi14"] > max_rsi_long or row["rsi14"] < 36.0:
+            bull_reasons.append(f"rsi_outside_bull_zone ({row['rsi14']:.1f})")
+        if row["close"] < row["ma200"] * 0.985:
             bull_reasons.append(f"below_ma200 ({row['pct_above_ma200']:+.1f}%)")
         if row["alpha_percentile"] < bull_cut:
             bull_reasons.append(f"alpha_below_bull_cut (P{row['alpha_percentile']:.0f} < P{bull_cut:.0f})")
         bull_passed = len(bull_reasons) == 0
 
-        # 2) Bear Put Spread Eligibility (structural breakdown + negative residual alpha + NOT oversold bounce trap)
+        # 2) Bear Put Spread Eligibility (short failed bounces below falling MA50 — NEVER chase capitulation <-10.5% or RSI<34!)
         bear_passed = (
             not has_earn_embargo
             and row["avg_turnover_20d"] >= min_tv_usd
@@ -473,8 +473,8 @@ def run_screening(
             and row["close"] < row["ma50"]
             and (row["close"] < row["ma200"] or row["ma50"] < row["ma150"])
             and row["z_res_mom"] <= -0.20
-            and row["rsi14"] >= min_rsi_short
-            and row["pct_above_ma50"] >= -24.0
+            and min_rsi_short <= row["rsi14"] <= 58.0
+            and -10.5 <= row["pct_above_ma50"] <= -0.8
         )
 
         if bull_passed:

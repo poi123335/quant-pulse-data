@@ -290,15 +290,19 @@ def _search_optimal_debit_spread(
                 if j <= i:
                     continue
                 long_leg, short_leg = leg_a, leg_b
-                # Long call between 36Δ and 62Δ (near ATM / slight OTM so debit stays compact & R:R >= 1.2x)
-                if not (0.34 <= abs(long_leg["delta"]) <= 0.64):
+                # v5.1 Near-ATM / Slight-ITM Long Leg (40Δ–62Δ): neutralizes Vega (immune to VIX IV crush) & keeps breakeven close!
+                if not (0.40 <= abs(long_leg["delta"]) <= 0.62):
+                    continue
+                if abs(short_leg["delta"]) < 0.18 or abs(short_leg["delta"]) > 0.48:
                     continue
                 width = round(short_leg["strike"] - long_leg["strike"], 2)
             else:
                 if i <= j:
                     continue
                 long_leg, short_leg = leg_a, leg_b  # long_leg has higher strike Put, short_leg has lower strike Put
-                if not (0.34 <= abs(long_leg["delta"]) <= 0.64):
+                if not (0.40 <= abs(long_leg["delta"]) <= 0.62):
+                    continue
+                if abs(short_leg["delta"]) < 0.18 or abs(short_leg["delta"]) > 0.48:
                     continue
                 width = round(long_leg["strike"] - short_leg["strike"], 2)
 
@@ -333,11 +337,11 @@ def _search_optimal_debit_spread(
             if direction == "BULL":
                 be = round(long_leg["strike"] + exec_debit, 2)
                 bs_pop = bs_prob_above(spot, be, t_years, iv_eff)
-                gtc_stock_trigger = round(max(short_leg["strike"], be + 0.35 * width), 2)
+                gtc_stock_trigger = round(min(short_leg["strike"], be + 0.15 * width), 2)
             else:
                 be = round(long_leg["strike"] - exec_debit, 2)
                 bs_pop = bs_prob_below(spot, be, t_years, iv_eff)
-                gtc_stock_trigger = round(min(short_leg["strike"], be - 0.35 * width), 2)
+                gtc_stock_trigger = round(max(short_leg["strike"], be - 0.15 * width), 2)
 
             emp_fin_pop, emp_touch_pop = empirical_touch_or_finish_prob(spot, be, dte, vol_stats, direction)
             _, emp_tp_touch = empirical_touch_or_finish_prob(spot, gtc_stock_trigger, dte, vol_stats, direction)
@@ -345,7 +349,7 @@ def _search_optimal_debit_spread(
             if cons_pop < 33.0:
                 continue
 
-            # Hassle-Free GTC Bracket Order Prices (+85% TP / -50% SL)
+            # Hassle-Free GTC Bracket Order Prices (+55% Swing TP / -40% SL)
             gtc_tp_sh = round(min(width - 0.04, exec_debit * (1.0 + tp_mult)), 2)
             gtc_sl_sh = round(max(0.05, exec_debit * (1.0 - sl_mult)), 2)
             tp_1c = round((gtc_tp_sh - exec_debit) * 100.0 - rt_comm, 1)
@@ -353,15 +357,16 @@ def _search_optimal_debit_spread(
             if tp_1c <= sl_1c:
                 continue
 
-            # Managed win probability blends BS probability and 3-year historical intraday GTC touch rate
-            p_win_m = min(0.72, max(0.28, (0.50 * cons_pop + 0.50 * min(bs_pop + 8.0, emp_tp_touch)) / 100.0))
+            # Managed win probability blends BS probability and 3-year historical intraday +55% GTC touch rate
+            p_win_m = min(0.74, max(0.30, (0.42 * cons_pop + 0.58 * min(bs_pop + 14.0, emp_tp_touch)) / 100.0))
             ev_m = round(p_win_m * tp_1c - (1.0 - p_win_m) * sl_1c, 1)
             ev_exp = round((cons_pop / 100.0) * max_profit_1c - (1.0 - cons_pop / 100.0) * debit_1c, 1)
             avg_sp = round(0.5 * (long_leg["spread_pct"] + short_leg["spread_pct"]), 1)
 
-            # Strongly prefer small-account budget-compliant tickets (`debit_1c <= $240`), high managed EV, and tight spreads
+            # Strongly prefer small-account budget-compliant tickets (`debit_1c <= $240`), near-ATM straddle (~52Δ), high EV & tight spreads
             budget_bonus = 28.0 if debit_1c <= tier1_cap else -25.0
-            score = ev_m * 1.4 + rr * 12.0 + cons_pop * 0.5 - avg_sp * 1.6 + budget_bonus
+            atm_anchor_bonus = max(-10.0, 10.0 - abs(abs(long_leg["delta"]) - 0.52) * 80.0)
+            score = ev_m * 1.45 + rr * 9.0 + cons_pop * 0.55 - avg_sp * 1.6 + budget_bonus + atm_anchor_bonus
             if score > best_score:
                 best_score = score
                 best = {
@@ -504,21 +509,22 @@ def scan_symbol_options(
 
     if choose_bear:
         rec_strategy = "Bear Put Debit Spread"
-        rec_zh = "熊市認沽借方價差（跌市進攻・賺大過蝕）"
+        rec_zh = "熊市認沽借方價差（反彈受阻做空・賺大過蝕）"
         primary_payoff_type = "DEBIT_BEAR"
         primary_legs = f"BUY ${chosen['long_strike']}P / SELL ${chosen['short_strike']}P ({expiry}) @ ${chosen['debit_per_share']}dr"
-        dir_aligned = bear_passed or (alpha_pct <= 35.0 and spot < ma50)
+        # v5.1 Post-Mortem Guard: strictly honor trend_screener anti-oversold filter (no NEUTRAL_SKIP capitulation short-chasing!)
+        dir_aligned = bear_passed or (is_etf and alpha_pct <= 32.0 and -9.5 <= pct_ma50 <= -0.5 and 34.0 <= rsi14 <= 58.0)
     else:
         rec_strategy = "Bull Call Debit Spread"
-        rec_zh = "牛市認購借方價差（順勢領漲・賺大過蝕）"
+        rec_zh = "牛市認購借方價差（順勢回踩領漲・賺大過蝕）"
         primary_payoff_type = "DEBIT_BULL"
         primary_legs = f"BUY ${chosen['long_strike']}C / SELL ${chosen['short_strike']}C ({expiry}) @ ${chosen['debit_per_share']}dr"
-        dir_aligned = bull_passed or (alpha_pct >= 68.0 and spot >= ma50 * 0.98)
+        dir_aligned = bull_passed or (is_etf and alpha_pct >= 68.0 and -3.0 <= pct_ma50 <= 8.5 and 38.0 <= rsi14 <= 66.0)
 
     rec_reason = (
-        f"封頂開倉成本 ${chosen['max_risk_1c']:.0f}/張（GTC -50% 截半實蝕僅 ~${chosen['managed_sl_1c']:.0f}），"
-        f"最高淨利潤 +${chosen['max_profit_1c']:.0f}（R:R {chosen['reward_risk_ratio']:.2f}x 賺大過蝕）；"
-        f"開倉即掛 GTC 止盈價 ${chosen['gtc_tp_per_share']} / 止蝕價 ${chosen['gtc_sl_per_share']}；若至 {chosen['roll_exit_date']} (剩14日) 仍未脫離成本區即平倉換月（已入價順勢盈利單可續抱至止盈或剩4日）。"
+        f"封頂開倉成本 ${chosen['max_risk_1c']:.0f}/張（GTC -40% 截損實蝕僅 ~${chosen['managed_sl_1c']:.0f}），"
+        f"波段 +55% GTC 止盈淨賺 +${chosen['managed_tp_1c']:.0f}、到期最高淨利潤 +${chosen['max_profit_1c']:.0f}（R:R {chosen['reward_risk_ratio']:.2f}x）；"
+        f"開倉即掛 GTC 止盈價 ${chosen['gtc_tp_per_share']} / 止蝕價 ${chosen['gtc_sl_per_share']}（或正股觸及 Short Strike ${chosen['short_strike']} 即分批鎖利）；至 {chosen['roll_exit_date']} (剩14日) 未脫離成本區即平倉。"
     )
 
     # Strict v5 Small-Account Barbell Tiering:
@@ -530,8 +536,8 @@ def scan_symbol_options(
         dir_aligned
         and chosen["max_risk_1c"] <= tier1_cap
         and chosen["reward_risk_ratio"] >= 1.20
-        and chosen["managed_ev_1c"] >= 10.0
-        and chosen["avg_spread_pct"] <= 7.5
+        and chosen["managed_ev_1c"] >= 6.0
+        and chosen["avg_spread_pct"] <= 8.0
         and not earnings_before_exp
     ):
         tier = "TIER_1"
