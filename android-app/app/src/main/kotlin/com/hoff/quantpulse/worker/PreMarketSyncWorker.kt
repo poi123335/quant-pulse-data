@@ -27,9 +27,11 @@ class PreMarketSyncWorker(
     return repo.syncFromRemote().fold(
       onSuccess = { summary ->
         val lastNotified = repo.getLastNotifiedDate()
-        if (lastNotified != summary.runDate || summary.newPassedSymbols.isNotEmpty()) {
+        val lastRegime = repo.getLastNotifiedRegime()
+        // Deduplicate: notify once per new trading date OR when macro regime flips!
+        if (lastNotified != summary.runDate || (lastRegime != null && lastRegime != summary.usRegime)) {
           AlertNotifier.notifySummary(applicationContext, summary, isManualTest = false)
-          repo.markNotifiedDate(summary.runDate)
+          repo.markNotified(summary.runDate, summary.usRegime)
         }
         Result.success()
       },

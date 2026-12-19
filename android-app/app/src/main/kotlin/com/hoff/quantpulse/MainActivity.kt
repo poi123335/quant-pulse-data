@@ -146,14 +146,14 @@ fun QuantPulseAppScreen(repo: DataRepository) {
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = "QuantPulse · 機構量化",
+          text = "QuantPulse v5.2 · 美股槓鈴",
           color = Color(0xFFF9FAFB),
           fontSize = 15.sp,
           fontWeight = FontWeight.Bold,
         )
         val subText = summary?.let {
-          val src = if (it.fromRemote) "GitHub同步" else "內建快取"
-          "${it.runDate} · ${it.passedSymbols.size}/${it.totalStocks} 達標 ($src)"
+          val src = if (it.fromRemote) "GitHub" else "本機"
+          "${it.runDate} · ${it.regimeShort} · 多${it.bullSymbols.size}/空${it.bearSymbols.size} ($src)"
         } ?: "載入中..."
         Text(
           text = subText,

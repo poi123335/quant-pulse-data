@@ -17,5 +17,11 @@ data/backtest/backtest_20*
 data/screening/*_20*
 data/options/*_20*
 data/catalysts/*_20*
+data/csv/ohlcv/
+data/csv/fundamentals_latest.csv
+data/quant_data.db
 reports/dashboard_20*.html
 reports/dashboard_data_20*.json
+reports/QuantPulse-v1.0.0.apk
+reports/QuantPulse-v1.1.0.apk
+reports/QuantPulse-v1.2.0.apk

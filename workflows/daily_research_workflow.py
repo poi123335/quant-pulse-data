@@ -1,5 +1,7 @@
-"""Antigravity Multi-Agent Dynamic Workflow (`run_workflow`):
-Institutional 3-Stage Daily Quant Research Pipeline.
+"""[LEGACY OPTIONAL v3 MULTI-AGENT WORKFLOW]
+Note: The canonical production pipeline is the v5.2 US Barbell Convexity Desk
+(`scripts/run_premarket_pipeline.ps1` / `.github/workflows/daily_premarket.yml`).
+This file is retained solely as an optional Antigravity multi-agent equity report workflow.
 
 Run via Antigravity's `run_workflow` tool:
   run_workflow(

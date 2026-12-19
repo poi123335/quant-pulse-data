@@ -1,11 +1,11 @@
-name: US Pre-Market Barbell Convexity Desk v5 Sync
+name: US Barbell Convexity Desk v5.2 Sync
 
 on:
   schedule:
-    # Run 1: Pre-Market / Early Open (13:30 UTC = 08:30 EST / 09:30 EDT -> 21:30 HKT)
-    - cron: "30 13 * * 1-5"
-    # Run 2: Live Options Bid/Ask Open (14:50 UTC = 09:50 EST / 10:50 EDT -> 22:50 HKT)
+    # Run 1: Intraday Live Options Bid/Ask Open (14:50 UTC = 09:50 EST / 10:50 EDT)
     - cron: "50 14 * * 1-5"
+    # Run 2: Post-Close Official US Settlement (21:30 UTC = 16:30 EST / 17:30 EDT)
+    - cron: "30 21 * * 1-5"
   workflow_dispatch:
 
 permissions:

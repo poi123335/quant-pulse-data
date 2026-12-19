@@ -11,6 +11,12 @@ import java.net.URL
 data class SyncSummary(
   val runDate: String,
   val totalStocks: Int,
+  val usRegime: String,
+  val regimeShort: String,
+  val bullSymbols: List<String>,
+  val bearSymbols: List<String>,
+  val basketSymbols: List<String>,
+  val tier1Count: Int,
   val passedSymbols: List<String>,
   val newPassedSymbols: List<String>,
   val earningsWarnings: List<String>,
@@ -89,8 +95,13 @@ class DataRepository(private val context: Context) {
 
   fun getLastNotifiedDate(): String? = prefs.getString(KEY_LAST_NOTIFIED_DATE, null)
 
-  fun markNotifiedDate(runDate: String) {
-    prefs.edit().putString(KEY_LAST_NOTIFIED_DATE, runDate).apply()
+  fun getLastNotifiedRegime(): String? = prefs.getString(KEY_LAST_NOTIFIED_REGIME, null)
+
+  fun markNotified(runDate: String, usRegime: String) {
+    prefs.edit()
+      .putString(KEY_LAST_NOTIFIED_DATE, runDate)
+      .putString(KEY_LAST_NOTIFIED_REGIME, usRegime)
+      .apply()
   }
 
   companion object {
@@ -98,6 +109,7 @@ class DataRepository(private val context: Context) {
     private const val KEY_AUTO_NOTIFY = "auto_notify_enabled"
     private const val KEY_LAST_SYNC_DATE = "last_sync_date"
     private const val KEY_LAST_NOTIFIED_DATE = "last_notified_date"
+    private const val KEY_LAST_NOTIFIED_REGIME = "last_notified_regime"
 
     const val DEFAULT_PLACEHOLDER_URL =
       "https://raw.githubusercontent.com/poi123335/quant-pulse-data/main/reports/dashboard_data_latest.json"
@@ -127,28 +139,61 @@ class DataRepository(private val context: Context) {
       val runDate = root.optString("run_date", "未知日期")
       val rows = root.optJSONArray("rows") ?: throw IllegalArgumentException("JSON 缺少 rows 欄位")
 
+      val macroObj = root.optJSONObject("macro_regime")
+      val usRegime = macroObj?.optString("us_regime", "NEUTRAL_CHOP") ?: "NEUTRAL_CHOP"
+      val regimeShort = when (usRegime) {
+        "RISK_ON" -> "多頭"
+        "RISK_OFF" -> "高波防禦"
+        else -> "均衡"
+      }
+
       val passed = mutableListOf<String>()
+      val bulls = mutableListOf<String>()
+      val bears = mutableListOf<String>()
       for (i in 0 until rows.length()) {
         val item = rows.getJSONObject(i)
-        if (item.optString("st") == "PASS") {
-          passed.add(item.optString("s"))
+        val sym = item.optString("s")
+        val act = item.optString("act")
+        if (act == "BULL_ALPHA") {
+          bulls.add(sym)
+          passed.add(sym)
+        } else if (act == "BEAR_SHORT") {
+          bears.add(sym)
+          passed.add(sym)
+        } else if (item.optString("st") == "PASS") {
+          passed.add(sym)
+        }
+      }
+
+      val basketSymbols = mutableListOf<String>()
+      val targetPort = root.optJSONObject("target_portfolio")
+      val allocs = targetPort?.optJSONArray("allocations")
+      if (allocs != null) {
+        for (i in 0 until allocs.length()) {
+          val a = allocs.getJSONObject(i)
+          val dirTag = if (a.optString("payoff_type") == "DEBIT_BEAR") "空" else "多"
+          basketSymbols.add("${a.optString("symbol")}($dirTag)")
         }
       }
 
       val newPassed = if (prevPassed.isEmpty()) emptyList() else passed.filter { it !in prevPassed }
 
       val warnings = mutableListOf<String>()
+      var tier1Count = 0
       val options = root.optJSONArray("options")
       if (options != null) {
         val earnOpt = mutableListOf<String>()
         for (i in 0 until options.length()) {
           val opt = options.getJSONObject(i)
+          if (opt.optString("tier") == "TIER_1") {
+            tier1Count++
+          }
           if (opt.optBoolean("earnings_before_exp", false)) {
             earnOpt.add(opt.optString("symbol"))
           }
         }
         if (earnOpt.isNotEmpty()) {
-          warnings.add("期權跨業績避開：${earnOpt.joinToString(", ")}")
+          warnings.add("跨財報避開：${earnOpt.joinToString(", ")}")
         }
       }
 
@@ -163,7 +208,7 @@ class DataRepository(private val context: Context) {
               val f = flags.optString(j)
               val fl = f.lowercase()
               if (fl.contains("earnings") || fl.contains("event")) {
-                warnings.add("$sym 事件提醒 ($f)")
+                warnings.add("$sym 事件 ($f)")
                 break
               }
             }
@@ -174,6 +219,12 @@ class DataRepository(private val context: Context) {
       return SyncSummary(
         runDate = runDate,
         totalStocks = rows.length(),
+        usRegime = usRegime,
+        regimeShort = regimeShort,
+        bullSymbols = bulls,
+        bearSymbols = bears,
+        basketSymbols = basketSymbols,
+        tier1Count = tier1Count,
         passedSymbols = passed,
         newPassedSymbols = newPassed,
         earningsWarnings = warnings.distinct(),

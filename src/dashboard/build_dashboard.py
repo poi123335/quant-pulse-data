@@ -61,7 +61,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>美股全天候槓鈴正偏度期權工作台 v5｜__RUN_DATE__</title>
+  <title>美股全天候槓鈴正偏度期權工作台 v5.2｜__RUN_DATE__</title>
   <script src="__TAILWIND_SRC__"></script>
 __EXTRA_HEAD__
 </head>
@@ -72,7 +72,7 @@ __EXTRA_HEAD__
     <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[var(--border)]">
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2">
-          <h1 id="mainHeading" class="text-lg sm:text-2xl font-bold tracking-tight">美股全天候槓鈴正偏度期權工作台 v5</h1>
+          <h1 id="mainHeading" class="text-lg sm:text-2xl font-bold tracking-tight">美股全天候槓鈴正偏度期權工作台 v5.2</h1>
           <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[var(--secondary)] text-[var(--primary)] border border-[var(--border)]">
             __RUN_DATE__ · 100% 賺大過蝕 (R:R &ge; 1.2x)
           </span>
@@ -125,9 +125,18 @@ __EXTRA_HEAD__
             <h2 class="text-sm font-bold">我的實戰期權持倉與每日平倉／14日換月警報</h2>
             <p class="text-xs text-[var(--muted-foreground)] mt-0.5">在下方推薦籃或期權模擬器點「+ 記入持倉」，每晚按同步即自動檢查止盈、破位止蝕及 &le;14 DTE 換月提醒（本機永久保存）。</p>
           </div>
-          <button id="clearClosedBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-[var(--border)]">
-            清空全部紀錄
-          </button>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="exportPosBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
+              匯出備份
+            </button>
+            <button id="importPosBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
+              匯入備份
+            </button>
+            <input id="importPosFile" type="file" accept=".json,application/json" class="hidden" />
+            <button id="clearClosedBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-[var(--border)]">
+              清空全部紀錄
+            </button>
+          </div>
         </div>
         <div id="myPositionsWrap" class="space-y-2 text-xs"></div>
       </div>
@@ -172,14 +181,16 @@ __EXTRA_HEAD__
           <div class="border-t border-[var(--border)] pt-3 space-y-1.5 text-xs text-[var(--muted-foreground)] leading-relaxed">
             <div class="font-semibold text-[var(--foreground)]">香港時區免捱夜 3 步曲：</div>
             <div>1. <b>開倉限價單</b>：美股開市後按「實盤淨付」掛 Combo 限價單買入價差（最大虧損完全封頂）。</div>
-            <div>2. <b>即掛 GTC 雙向單</b>：成交後即掛 <b>GTC 波段止盈單 (+55%)</b> 及 <b>GTC 截損提示 (-40%)</b>，熄機瞓覺。</div>
+            <div>2. <b>只掛 GTC 止盈、禁掛盤中止蝕</b>：買方價差成本已封頂（佔$8k僅~2.5%）；5相位回測證實盤中 -40% 止蝕會被假跌穿掃損大蝕 54pp！只掛 <b>GTC +65% 止盈限價單</b>即可安心瞓覺。</div>
             <div>3. <b>剩 14 日換月</b>：若去到「14日換月日」仍未入價獲利，主動平倉收回殘值，絕不死坐最後兩週。</div>
           </div>
         </div>
       </div>
 
-      <!-- 2Y Barbell Walk-Forward Attribution Strip -->
+      <!-- 2Y Multi-Phase Barbell Walk-Forward Attribution Strip -->
       <div id="portMetricsGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
+      <!-- Honesty Audit: 5-Cohort Dispersion + Cash/Bull/Bear Attribution + Slippage Stress Matrix -->
+      <div id="stressTestPanel" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3"></div>
     </section>
 
     <!-- TAB 2: 100% Positive-Skew Bidirectional Options Studio -->
@@ -256,8 +267,8 @@ __EXTRA_HEAD__
                   <th class="py-2 px-2 text-right">最高利潤</th>
                   <th class="py-2 px-2 text-right">賺賠比</th>
                   <th class="py-2 px-2 text-right">GTC 止盈/止蝕</th>
-                  <th class="py-2 px-2 text-right">扣佣滑淨EV</th>
-                  <th class="py-2 px-2 text-right">歷史觸價率</th>
+                  <th class="py-2 px-2 text-right">混合淨EV (RN/實證)</th>
+                  <th class="py-2 px-2 text-right">雙重障礙勝率</th>
                   <th class="py-2 px-2 text-center">記倉</th>
                 </tr>
               </thead>
@@ -490,7 +501,7 @@ __DATA_INIT_BLOCK__
       }
       // 4) Underlying Trend Reversal Warning
       if ((isBull && liveSpot < Math.min(pos.entry_spot * 0.955, ma50 * 0.975)) || (!isBull && liveSpot > Math.max(pos.entry_spot * 1.045, ma50 * 1.025))) {
-        return { level: "SL", cls: "text-[var(--error)] border-[var(--error)]", tag: "趨勢破位止蝕", msg: `現價 $${fmt(liveSpot)} 已反向破位，請檢查 GTC -40% 止蝕單 ($${pos.gtc_sl_sh}) 嚴格截損保護本金！`, liveSpot, remDte };
+        return { level: "SL", cls: "text-[var(--warning)] border-[var(--warning)]", tag: "趨勢破位提醒", msg: `現價 $${fmt(liveSpot)} 已反向偏離趨勢（定義風險價差無須恐慌盤中市價斬倉，最大虧損已鎖死；可參考 $${pos.gtc_sl_sh} 檢視是否換馬）。`, liveSpot, remDte };
       }
       const movePct = ((liveSpot - pos.entry_spot) / Math.max(0.01, pos.entry_spot)) * 100 * (isBull ? 1 : -1);
       return { level: "HOLD", cls: "text-[var(--primary)] border-[var(--border)]", tag: `順勢持有 (${remDte}D)`, msg: `現價 $${fmt(liveSpot)}（順向變動 ${movePct >= 0 ? '+' : ''}${fmt(movePct, 1)}%），續掛 GTC 止盈 $${pos.gtc_tp_sh} / 止蝕 $${pos.gtc_sl_sh}（換月日 ${pos.roll_exit_date}）。`, liveSpot, remDte };
@@ -543,6 +554,32 @@ __DATA_INIT_BLOCK__
     }
 
     document.getElementById("clearClosedBtn").addEventListener("click", () => savePositions([]));
+    document.getElementById("exportPosBtn").addEventListener("click", () => {
+      const payload = JSON.stringify(loadSavedPositions(), null, 2);
+      const blob = new Blob([payload], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `quantpulse_positions_${DATA.run_date || "backup"}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+    document.getElementById("importPosBtn").addEventListener("click", () => document.getElementById("importPosFile").click());
+    document.getElementById("importPosFile").addEventListener("change", (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result || "[]"));
+          if (Array.isArray(parsed)) savePositions(parsed);
+        } catch (e) {}
+      };
+      reader.readAsText(file);
+      ev.target.value = "";
+    });
     document.getElementById("headerPosBtn").addEventListener("click", () => setTab("barbell"));
 
     function renderRegimeBanner() {
@@ -574,7 +611,7 @@ __DATA_INIT_BLOCK__
       const t1Bear = OPTIONS.filter(o => o.tier === "TIER_1" && o.primary_payoff_type === "DEBIT_BEAR");
       const bestOpt = [...OPTIONS].filter(o => o.tier === "TIER_1").sort((a, b) => (b.primary_ev_1c ?? 0) - (a.primary_ev_1c ?? 0))[0] || OPTIONS[0];
 
-      document.getElementById("mainHeading").textContent = `美股全天候槓鈴正偏度期權工作台 v5 (${DATA.run_date})`;
+      document.getElementById("mainHeading").textContent = `美股全天候槓鈴正偏度期權工作台 v5.2 (${DATA.run_date})`;
 
       const pRet = pf.portfolio_total_return_pct ?? 0;
       const bRet = pf.spy_total_return_pct ?? 0;
@@ -583,14 +620,14 @@ __DATA_INIT_BLOCK__
       document.getElementById("kpiStrip").innerHTML = `
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
           <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>$8,000 槓鈴2年實測 (vs SPY)</span><span class="font-mono text-[var(--success)]">Alpha +${fmt(pAlpha, 1)}%/年</span>
+            <span>$8k 槓鈴2年 5相位平均 (vs SPY)</span><span class="font-mono ${pAlpha >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">Alpha ${pAlpha >= 0 ? '+' : ''}${fmt(pAlpha, 1)}%/年</span>
           </div>
           <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-2xl font-bold font-mono tabular-nums text-[var(--success)]">${pRet >= 0 ? '+' : ''}${fmt(pRet, 1)}%</span>
-            <span class="text-xs font-mono text-[var(--muted-foreground)]">SPY +${fmt(bRet, 1)}%</span>
+            <span class="text-2xl font-bold font-mono tabular-nums ${pRet >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${pRet >= 0 ? '+' : ''}${fmt(pRet, 1)}%</span>
+            <span class="text-xs font-mono text-[var(--muted-foreground)]">SPY ${bRet >= 0 ? '+' : ''}${fmt(bRet, 1)}%</span>
           </div>
           <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono">
-            Beta僅 ${fmt(pf.beta_to_spy ?? 0.17, 2)} · 220筆勝率 ${fmt(pf.spread_win_rate_pct ?? 55.9, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct ?? 62.5, 1)}%
+            Beta ${fmt(pf.beta_to_spy ?? 0, 2)} · 均${pf.total_spreads_traded ?? 0}筆勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}%
           </div>
         </div>
 
@@ -603,7 +640,7 @@ __DATA_INIT_BLOCK__
             <span class="text-xs font-mono text-[var(--success)]">博最高 +$${fmt(tp.max_potential_profit_usd ?? 0, 0)}</span>
           </div>
           <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono">
-            共 ${allocs.length} 張去重價差 · GTC -40% 截損風險僅 ~$${fmt(tp.gtc_truncated_risk_usd ?? 0, 0)}
+            共 ${allocs.length} 張去重價差 · 最大封頂虧損即開倉成本（無盤中止蝕防掃損）
           </div>
         </div>
 
@@ -683,7 +720,7 @@ __DATA_INIT_BLOCK__
         <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
           <div class="flex justify-between"><span>保本貨幣基金底盤 (~4.2%息)</span><span class="font-mono font-bold text-[var(--success)]">$${fmt(cashUsd, 0)} (${fmt(cashPct, 1)}%)</span></div>
           <div class="flex justify-between"><span>雙向買方期權封頂總投入</span><span class="font-mono font-bold text-[var(--primary)]">$${fmt(runningDebit, 0)} (${fmt(optPct, 1)}%)</span></div>
-          <div class="flex justify-between"><span>若全觸 GTC -40% 實質總風險</span><span class="font-mono text-[var(--warning)]">-$${fmt(runningSl, 0)} (-${fmt((runningSl / userCap) * 100, 1)}%)</span></div>
+          <div class="flex justify-between"><span>軟性警戒參考 (-40%)</span><span class="font-mono text-[var(--warning)]">-$${fmt(runningSl, 0)} (-${fmt((runningSl / userCap) * 100, 1)}%)</span></div>
           <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span>全部達標最高總淨利潤</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(runningMaxP, 0)} (+${fmt((runningMaxP / userCap) * 100, 1)}%)</span></div>
           <div class="w-full h-2.5 rounded-full bg-[var(--secondary)] overflow-hidden flex mt-1">
             <div style="width:${cashPct}%;background:var(--success)"></div>
@@ -730,18 +767,48 @@ __DATA_INIT_BLOCK__
       });
 
       document.getElementById("portMetricsGrid").innerHTML = [
-        { k: "$8k槓鈴2年總回報", v: `${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%`, s: `終值 $${fmt(pf.ending_equity ?? 9792, 0)} (SPY $${fmt(pf.spy_ending_equity ?? 9576, 0)})` },
-        { k: "年化純 Alpha", v: `+${fmt(pf.annualized_alpha_pct ?? 6.35, 2)}%`, s: `對大市 Beta 僅 ${fmt(pf.beta_to_spy ?? 0.17, 2)}` },
-        { k: "槓鈴夏普比率", v: `${fmt(pf.portfolio_sharpe ?? 0.41, 2)}`, s: `SPY 夏普 ${fmt(pf.spy_sharpe ?? 0.34, 2)}` },
-        { k: "2年價差總筆數", v: `${pf.total_spreads_traded ?? 220} 筆`, s: `單筆獲利勝率 ${fmt(pf.spread_win_rate_pct ?? 55.9, 1)}%` },
-        { k: "月度正報酬勝率", v: `${fmt(pf.monthly_win_rate_pct ?? 62.5, 1)}%`, s: `平均期權佔比 ${fmt(pf.avg_exposure_pct ?? 8.4, 1)}%` },
-        { k: "現金底盤保護", v: "75% – 85%", s: "杜絕黑天鵝歸零風險" },
+        { k: "5相位平均總回報", v: `${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%`, s: `終值 $${fmt(pf.ending_equity ?? 0, 0)} (SPY $${fmt(pf.spy_ending_equity ?? 0, 0)})` },
+        { k: "週一至五回報區間", v: `${fmt(pf.min_cohort_return_pct ?? 0, 1)}% ~ ${fmt(pf.max_cohort_return_pct ?? 0, 1)}%`, s: `中位數 ${fmt(pf.median_cohort_return_pct ?? 0, 1)}% (落差 ${fmt(pf.cohort_dispersion_pp ?? 0, 1)}pp)` },
+        { k: "槓鈴夏普 / 回撤", v: `${fmt(pf.portfolio_sharpe ?? 0, 2)} / ${fmt(pf.portfolio_max_dd_pct ?? 0, 1)}%`, s: `SPY 夏普 ${fmt(pf.spy_sharpe ?? 0, 2)} / ${fmt(pf.spy_max_dd_pct ?? 0, 1)}%` },
+        { k: "平均價差筆數", v: `${pf.total_spreads_traded ?? 0} 筆`, s: `勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · IR ${fmt(pf.information_ratio ?? 0, 2)}` },
+        { k: "盈虧歸因 (利息/多/空)", v: `$${fmt(pf.avg_cash_interest_usd ?? 0, 0)} 息`, s: `Bull $${fmt(pf.avg_bull_pnl_usd ?? 0, 0)} / Bear $${fmt(pf.avg_bear_pnl_usd ?? 0, 0)}` },
+        { k: "平均期權敞口", v: `${fmt(pf.avg_exposure_pct ?? 0, 1)}%`, s: `月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}% · 餘款保本收息` },
       ].map(m => `
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
           <div class="text-xs text-[var(--muted-foreground)]">${m.k}</div>
-          <div class="text-base font-bold font-mono mt-1 text-[var(--success)]">${m.v}</div>
+          <div class="text-sm font-bold font-mono mt-1 text-[var(--primary)]">${m.v}</div>
           <div class="text-xs font-mono text-[var(--muted-foreground)] mt-0.5">${m.s}</div>
         </div>`).join("");
+
+      const st = pf.stress_tests || {};
+      const coh = pf.cohort_returns_pct || {};
+      const stressEl = document.getElementById("stressTestPanel");
+      if (stressEl) {
+        stressEl.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs font-bold">v5.2 誠實壓力測試與 5 相位歸因（基準滑點 $${fmt(pf.baseline_slippage_sh ?? 0.04, 2)}/股・entry/mark 同 IV）</h3>
+            <span class="text-xs font-mono text-[var(--muted-foreground)]">
+              ${Object.entries(coh).map(([d, v]) => `${d}: ${v >= 0 ? '+' : ''}${fmt(v, 1)}%`).join(" · ")}
+            </span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono">
+            ${[
+              ["極窄 ETF 滑點 $0.02", st.slip_002],
+              ["基準現實滑點 $0.04", st.slip_004],
+              ["個股保守滑點 $0.06", st.slip_006],
+              ["闊差壓力滑點 $0.10", st.slip_010],
+              ["只用收市價 $0.04", st.close_only_004],
+            ].map(([lbl, obj]) => {
+              const r = obj ? obj.return_pct : null;
+              const col = r === null ? "" : (r >= 10 ? "text-[var(--success)]" : (r >= 0 ? "text-[var(--warning)]" : "text-[var(--error)]"));
+              return `<div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="font-sans text-[var(--muted-foreground)]">${lbl}</div>
+                <div class="font-bold mt-0.5 ${col}">${r === null ? "—" : `${r >= 0 ? '+' : ''}${fmt(r, 1)}%`}</div>
+                <div class="text-[11px] text-[var(--muted-foreground)]">${obj ? `Sh ${fmt(obj.sharpe, 2)} · 期權$${fmt(obj.options_pnl_usd, 0)}` : ""}</div>
+              </div>`;
+            }).join("")}
+          </div>`;
+      }
     }
     document.getElementById("portCapInput").addEventListener("input", renderBarbellTab);
 
@@ -779,8 +846,8 @@ __DATA_INIT_BLOCK__
         </div>
         <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
           <div class="text-xs text-[var(--muted-foreground)]">GTC 免捱夜止蝕保護</div>
-          <div class="mt-1.5 text-xl font-bold font-mono text-[var(--warning)]">-40% 嚴格截損</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)]">$200 單實質止蝕僅 ~$80 (佔$8k倉 1.0%)</div>
+          <div class="mt-1.5 text-xl font-bold font-mono text-[var(--success)]">只掛 GTC +65%</div>
+          <div class="mt-1 text-xs text-[var(--muted-foreground)]">定義風險不掛盤中止蝕（防假跌穿掃損）</div>
         </div>`;
 
       const sel = document.getElementById("optSymbolSelect");
@@ -840,10 +907,11 @@ __DATA_INIT_BLOCK__
         </div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">開倉封頂總成本 (Max Loss)</span><span class="font-mono font-semibold">$${fmt(sp.max_risk_1c * qty, 0)} ($${sp.debit_per_share}/股)</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">到期最高淨利潤 (Max Profit)</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(sp.max_profit_1c * qty, 0)} (R:R ${fmt(sp.reward_risk_ratio, 2)}x)</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 波段止盈限價 (+55%)</span><span class="font-mono font-bold text-[var(--success)]">$${sp.gtc_tp_per_share}/股 (賺 +$${fmt(sp.managed_tp_1c * qty, 0)})</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 截損觸發 (-40%)</span><span class="font-mono font-bold text-[var(--error)]">$${sp.gtc_sl_per_share}/股 (實蝕 -$${fmt(sp.managed_sl_1c * qty, 0)})</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 波段止盈限價 (+65%)</span><span class="font-mono font-bold text-[var(--success)]">$${sp.gtc_tp_per_share}/股 (賺 +$${fmt(sp.managed_tp_1c * qty, 0)})</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">最大虧損封頂 (不設盤中止蝕)</span><span class="font-mono font-bold text-[var(--warning)]">-$${fmt(sp.max_risk_1c * qty, 0)} (軟性警示 $${sp.gtc_sl_per_share})</span></div>
         <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">14DTE 換月日 / 打和價</span><span class="font-mono">${sp.roll_exit_date} / $${sp.breakeven}</span></div>
-        <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">扣佣滑淨 EV / 3年觸價勝率</span><span class="font-mono font-bold ${sp.managed_ev_1c > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${sp.managed_ev_1c >= 0 ? '+' : ''}$${fmt(sp.managed_ev_1c * qty, 0)} / ${sp.emp_touch_pop}%</span></div>`;
+        <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">混合EV (漂移中性 / 實證)</span><span class="font-mono font-bold ${sp.managed_ev_1c > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${sp.managed_ev_1c >= 0 ? '+' : ''}$${fmt(sp.managed_ev_1c * qty, 0)} (${fmt((sp.rn_ev_1c ?? 0) * qty, 0)}/${fmt((sp.emp_ev_1c ?? 0) * qty, 0)})</span></div>
+        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">雙重障礙勝率 (TP/SL/換月)</span><span class="font-mono">${fmt(sp.emp_touch_pop ?? 0, 1)}% (${sp.emp_tp_rate ?? 0}/${sp.emp_sl_rate ?? 0}/${sp.emp_roll_rate ?? 0}%)</span></div>`;
       document.getElementById("optSimReason").textContent = `${isBull ? '順勢買升' : '破位買跌'}：${o.rec_reason}`;
     }
 
@@ -881,8 +949,8 @@ __DATA_INIT_BLOCK__
           <td class="py-2 px-2 text-right font-bold text-[var(--success)]">+$${fmt(o.primary_credit_1c, 0)}</td>
           <td class="py-2 px-2 text-right font-bold text-[var(--primary)]">${fmt(o.primary_rr_ratio, 2)}x</td>
           <td class="py-2 px-2 text-right"><span class="text-[var(--success)]">$${o.primary_gtc_tp_sh}</span> / <span class="text-[var(--error)]">$${o.primary_gtc_sl_sh}</span></td>
-          <td class="py-2 px-2 text-right font-bold ${ev > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${ev >= 0 ? '+' : ''}$${fmt(ev, 0)}</td>
-          <td class="py-2 px-2 text-right">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%<div class="text-xs text-[var(--muted-foreground)]">差價 ${o.primary_spread_pct}%</div></td>
+          <td class="py-2 px-2 text-right font-bold ${ev > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${ev >= 0 ? '+' : ''}$${fmt(ev, 1)}<div class="text-[11px] font-normal text-[var(--muted-foreground)]">${fmt(o.primary_rn_ev_1c ?? 0, 0)}/${fmt(o.primary_emp_ev_1c ?? 0, 0)}</div></td>
+          <td class="py-2 px-2 text-right">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%<div class="text-xs text-[var(--muted-foreground)]">差價 ${o.primary_spread_pct}% · ${o.quote_source === 'live_nbbo' ? 'NBBO' : '舊價'}</div></td>
           <td class="py-2 px-2 text-center"><button class="row-track-btn px-2 py-1 rounded bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-white text-xs font-sans font-semibold">+記倉</button></td>`;
         tr.addEventListener("click", () => {
           selectedOptSymbol = o.symbol;
@@ -977,7 +1045,7 @@ __DATA_INIT_BLOCK__
         badge.textContent = `終值 $${fmt(pf.ending_equity, 0)} (+${fmt(pf.portfolio_total_return_pct, 1)}%)`;
         badge.className = "px-2 py-0.5 text-xs font-semibold rounded-full bg-[var(--secondary)] text-[var(--success)]";
         document.getElementById("chartSector").textContent = `Beta ${fmt(pf.beta_to_spy, 2)} · Alpha +${fmt(pf.annualized_alpha_pct, 1)}%/年`;
-        document.getElementById("chartMeta").textContent = `75%+ 保本現金底盤 · 220 筆雙向價差勝率 ${fmt(pf.spread_win_rate_pct, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct, 1)}%`;
+        document.getElementById("chartMeta").textContent = `75%+ 保本現金底盤 · 平均 ${pf.total_spreads_traded ?? 0} 筆雙向價差勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}%`;
       } else {
         document.getElementById("chartTitle").textContent = r.s;
         document.getElementById("chartName").textContent = r.n;
@@ -1315,7 +1383,9 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
 
     return {
         "run_date": date_str,
-        "model_version": "v5_barbell_asymmetric_debit",
+        "model_version": "v5.2_barbell_asymmetric_debit",
+        "bull_count": sum(1 for r in rows if r.get("act") == "BULL_ALPHA"),
+        "bear_count": sum(1 for r in rows if r.get("act") == "BEAR_SHORT"),
         "macro_regime": macro_regime,
         "portfolio_bt": portfolio_bt,
         "target_portfolio": target_portfolio,

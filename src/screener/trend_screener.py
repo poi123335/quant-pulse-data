@@ -315,9 +315,14 @@ def run_screening(
     liq_cfg = cfg.get("liquidity_filter", {})
     turnover_win = int(liq_cfg.get("avg_turnover_window_days", 20))
     min_tv_usd = float(liq_cfg.get("min_avg_daily_turnover_usd", 50_000_000))
-    max_overext = float(cfg.get("max_overextension_above_ma50_pct", 16.0))
-    max_rsi_long = float(cfg.get("max_rsi_for_new_long", 74.0))
-    min_rsi_short = float(cfg.get("min_rsi_for_new_short", 29.0))
+    max_overext = float(cfg.get("max_overextension_above_ma50_pct", 10.0))
+    min_pullback = float(cfg.get("min_pullback_below_ma50_pct", -4.0))
+    max_bear_p50 = float(cfg.get("max_bear_distance_below_ma50_pct", -10.5))
+    min_bear_p50 = float(cfg.get("min_bear_distance_below_ma50_pct", -0.8))
+    max_rsi_long = float(cfg.get("max_rsi_for_new_long", 67.0))
+    min_rsi_long = float(cfg.get("min_rsi_for_new_long", 36.0))
+    min_rsi_short = float(cfg.get("min_rsi_for_new_short", 34.0))
+    max_rsi_short = float(cfg.get("max_rsi_for_new_short", 58.0))
     embargo_days = int(cfg.get("earnings_embargo_days", 7))
 
     raw_rows: list[dict[str, Any]] = []
@@ -455,9 +460,9 @@ def run_screening(
 
         # 1) Bull Call Spread Eligibility (healthy pullback/consolidation above MA200 — block extended spikes)
         bull_reasons = list(fail_reasons)
-        if row["pct_above_ma50"] > max_overext or row["pct_above_ma50"] < -4.0:
+        if row["pct_above_ma50"] > max_overext or row["pct_above_ma50"] < min_pullback:
             bull_reasons.append(f"outside_ma50_pullback_zone ({row['pct_above_ma50']:+.1f}%)")
-        if row["rsi14"] > max_rsi_long or row["rsi14"] < 36.0:
+        if row["rsi14"] > max_rsi_long or row["rsi14"] < min_rsi_long:
             bull_reasons.append(f"rsi_outside_bull_zone ({row['rsi14']:.1f})")
         if row["close"] < row["ma200"] * 0.985:
             bull_reasons.append(f"below_ma200 ({row['pct_above_ma200']:+.1f}%)")
@@ -465,7 +470,7 @@ def run_screening(
             bull_reasons.append(f"alpha_below_bull_cut (P{row['alpha_percentile']:.0f} < P{bull_cut:.0f})")
         bull_passed = len(bull_reasons) == 0
 
-        # 2) Bear Put Spread Eligibility (short failed bounces below falling MA50 — NEVER chase capitulation <-10.5% or RSI<34!)
+        # 2) Bear Put Spread Eligibility (short failed bounces below falling MA50 — NEVER chase capitulation!)
         bear_passed = (
             not has_earn_embargo
             and row["avg_turnover_20d"] >= min_tv_usd
@@ -473,8 +478,8 @@ def run_screening(
             and row["close"] < row["ma50"]
             and (row["close"] < row["ma200"] or row["ma50"] < row["ma150"])
             and row["z_res_mom"] <= -0.20
-            and min_rsi_short <= row["rsi14"] <= 58.0
-            and -10.5 <= row["pct_above_ma50"] <= -0.8
+            and min_rsi_short <= row["rsi14"] <= max_rsi_short
+            and max_bear_p50 <= row["pct_above_ma50"] <= min_bear_p50
         )
 
         if bull_passed:
@@ -513,7 +518,7 @@ def run_screening(
 
     payload = {
         "run_date": date_str,
-        "model_version": "v5_bidirectional_us_convexity",
+        "model_version": str(cfg.get("model_version", "v5.2_bidirectional_us_convexity")),
         "macro_regime": regime,
         "universe_mode": universe_mode,
         "total_scanned": len(results),

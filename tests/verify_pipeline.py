@@ -1,4 +1,4 @@
-"""End-to-end verification suite for the 3-stage Institutional Quant Research Pipeline."""
+"""Comprehensive end-to-end verification suite for QuantPulse v5.2 US Barbell Convexity Desk."""
 from __future__ import annotations
 
 import ast
@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -15,8 +16,17 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.backtest.engine import run_batch_backtest
-from src.collectors.save_catalysts import save_catalysts_payload
+from src.collectors.auto_catalysts import build_auto_catalysts
 from src.config_loader import load_settings
+from src.dashboard.build_dashboard import export_dashboard
+from src.options.premium_scanner import (
+    _bs_vertical_np,
+    bs_greeks,
+    compute_vol_and_empirical_dist,
+    scan_symbol_options,
+    simulate_double_barrier_ev,
+)
+from src.regime.macro_regime import compute_historical_regime_series
 from src.screener.trend_screener import run_screening
 from src.storage.db import QuantStorage
 from src.utils.resilience import atomic_write_json, atomic_write_text, retry_call, safe_read_json
@@ -29,14 +39,15 @@ def _make_series(
     vol: float,
     volume: float,
     seed: int,
+    end_date: str = "2026-12-18",
 ) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    dates = pd.bdate_range(end="2026-12-02", periods=n_days)
+    dates = pd.bdate_range(end=end_date, periods=n_days)
     returns = rng.normal(drift, vol, size=n_days)
     closes = start_price * np.cumprod(1.0 + returns)
-    opens = closes * (1.0 + rng.normal(0.0, 0.003, size=n_days))
-    highs = np.maximum(opens, closes) * (1.0 + rng.uniform(0.002, 0.015, size=n_days))
-    lows = np.minimum(opens, closes) * (1.0 - rng.uniform(0.002, 0.015, size=n_days))
+    opens = closes * (1.0 + rng.normal(0.0, 0.002, size=n_days))
+    highs = np.maximum(opens, closes) * (1.0 + rng.uniform(0.002, 0.012, size=n_days))
+    lows = np.minimum(opens, closes) * (1.0 - rng.uniform(0.002, 0.012, size=n_days))
     vols = volume * rng.uniform(0.85, 1.15, size=n_days)
     return pd.DataFrame(
         {
@@ -67,25 +78,131 @@ def verify_resilience_utilities() -> None:
         p = Path(tmp) / "test.json"
         atomic_write_json(p, {"ok": True, "count": 42})
         assert safe_read_json(p)["count"] == 42
-        # Verify no leftover temp files
         assert [f.name for f in Path(tmp).iterdir()] == ["test.json"]
-        # Verify safe fallback on corrupted JSON
         bad = Path(tmp) / "corrupt.json"
         atomic_write_text(bad, "{broken json")
         assert safe_read_json(bad, default={"fallback": 1}) == {"fallback": 1}
-    print("[PASS] Resilience utilities (retry, atomic write, safe JSON fallback) verified.")
+    print("[PASS] Resilience utilities verified.")
 
 
 def verify_workflow_syntax() -> None:
     wf_path = PROJECT_ROOT / "workflows" / "daily_research_workflow.py"
     source = wf_path.read_text(encoding="utf-8")
     compile(source, str(wf_path), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-    print("[PASS] Workflow script syntax (top-level await) verified.")
+    print("[PASS] Workflow script syntax verified.")
 
 
-def verify_pipeline_e2e() -> None:
+def verify_macro_regime_vix_deescalation() -> None:
+    spy_df = _make_series(320, 600.0, 0.0005, 0.018, 50_000_000, seed=101)
+    # Force final 10 bars below MA200 with high backward YZ20, then sharp V-bottom squeeze with VIX falling < 20.5!
+    spy_df.loc[spy_df.index[-15:-1], "close"] = spy_df["close"].iloc[-200:-1].mean() * 0.96
+    spy_df.loc[spy_df.index[-15:-1], "high"] = spy_df["close"].iloc[-15:-1] * 1.02
+    spy_df.loc[spy_df.index[-15:-1], "low"] = spy_df["close"].iloc[-15:-1] * 0.98
+    spy_df.loc[spy_df.index[-1], "close"] = spy_df["close"].iloc[-2] * 1.025
+    spy_df.loc[spy_df.index[-1], "high"] = spy_df["close"].iloc[-1] * 1.005
+    spy_df.loc[spy_df.index[-1], "low"] = spy_df["close"].iloc[-2] * 0.998
+
+    vix_df = pd.DataFrame(
+        {
+            "trade_date": spy_df["trade_date"],
+            "open": 23.0,
+            "high": 24.0,
+            "low": 22.0,
+            "close": 23.5,
+            "volume": 0.0,
+            "turnover": 0.0,
+        }
+    )
+    vix_df.loc[vix_df.index[-1], "close"] = 19.7
+    hist = compute_historical_regime_series(spy_df, vix_df)
+    assert hist["regime"].iloc[-1] == "NEUTRAL_CHOP", f"Expected NEUTRAL_CHOP on VIX vol-crush squeeze, got {hist['regime'].iloc[-1]}"
+    assert hist["regime"].iloc[-5] == "RISK_OFF", f"Expected RISK_OFF during elevated vol selloff, got {hist['regime'].iloc[-5]}"
+    print("[PASS] Macro regime forward-VIX vol-crush de-escalation verified.")
+
+
+def verify_double_barrier_and_no_flip() -> None:
+    # 1) Day-0 basis calibration & conservative SL-before-TP test
+    ohlcv = _make_series(500, 266.0, 0.0003, 0.011, 20_000_000, seed=42)
+    vol_stats = compute_vol_and_empirical_dist(ohlcv)
+    sim_put = simulate_double_barrier_ev(
+        spot=266.54, k_long=270.0, k_short=265.0, dte=28, roll_dte=14,
+        exec_debit=2.16, gtc_tp_sh=3.35, gtc_sl_sh=1.30,
+        iv_long=0.143, iv_short=0.158, r=0.042, q=0.013,
+        vol_stats=vol_stats, direction="BEAR", rt_comm=2.60, exit_slip_sh=0.02, drift_neutral=True,
+    )
+    # Must NEVER produce fake 95% touchPOP / +$32 EV on an efficient drift-neutral ETF put spread!
+    assert sim_put["win_rate"] < 72.0, f"Double-barrier drift-neutral win_rate suspiciously inflated: {sim_put}"
+    assert sim_put["ev_1c"] < 15.0, f"Drift-neutral EV suspiciously inflated: {sim_put}"
+    assert abs((sim_put["tp_rate"] + sim_put["sl_rate"] + sim_put["roll_rate"]) - 100.0) <= 0.5, sim_put
+
+    # 2) Same-bar SL-before-TP test: huge intraday swing crossing BOTH SL and TP on day 1 MUST record SL!
+    huge_swing = pd.DataFrame(
+        {
+            "trade_date": pd.bdate_range(end="2026-12-18", periods=80).strftime("%Y-%m-%d"),
+            "open": [100.0] * 80,
+            "high": [100.0] * 40 + [140.0] * 40,
+            "low": [100.0] * 40 + [60.0] * 40,
+            "close": [100.0] * 80,
+        }
+    )
+    vs_sw = compute_vol_and_empirical_dist(huge_swing)
+    res_sw = simulate_double_barrier_ev(
+        spot=100.0, k_long=100.0, k_short=105.0, dte=35, roll_dte=14,
+        exec_debit=2.10, gtc_tp_sh=3.25, gtc_sl_sh=1.26,
+        iv_long=0.25, iv_short=0.25, r=0.042, q=0.0,
+        vol_stats=vs_sw, direction="BULL", rt_comm=2.60, exit_slip_sh=0.02, drift_neutral=False, use_option_sl=True,
+    )
+    assert res_sw["sl_rate"] > 0 and res_sw["ev_1c"] < 0, f"SL-before-TP ordering failed: {res_sw}"
+    res_nosl = simulate_double_barrier_ev(
+        spot=100.0, k_long=100.0, k_short=105.0, dte=35, roll_dte=14,
+        exec_debit=2.10, gtc_tp_sh=3.46, gtc_sl_sh=1.26,
+        iv_long=0.25, iv_short=0.25, r=0.042, q=0.0,
+        vol_stats=vs_sw, direction="BULL", rt_comm=2.60, exit_slip_sh=0.02, drift_neutral=False, use_option_sl=False,
+    )
+    assert res_nosl["sl_rate"] == 0.0, f"Defined-risk default must NOT trigger intraday option SL: {res_nosl}"
+
+    # 3) No silent direction flip: BULL_ALPHA with empty Call chain MUST NOT flip to Bear Put!
+    class _MockChain:
+        def __init__(self, calls, puts):
+            self.calls = calls
+            self.puts = puts
+
+    class _MockTicker:
+        options = ("2027-01-15",)
+        fast_info = {"lastPrice": 200.0}
+
+        def option_chain(self, _exp):
+            empty_calls = pd.DataFrame(columns=["strike", "bid", "ask", "lastPrice", "openInterest", "volume", "impliedVolatility"])
+            puts = pd.DataFrame(
+                [
+                    {"strike": 200.0, "bid": 6.40, "ask": 6.50, "lastPrice": 6.45, "openInterest": 5000, "volume": 800, "impliedVolatility": 0.28},
+                    {"strike": 195.0, "bid": 4.30, "ask": 4.40, "lastPrice": 4.35, "openInterest": 5000, "volume": 800, "impliedVolatility": 0.29},
+                ]
+            )
+            return _MockChain(empty_calls, puts)
+
+    sc_bull = {
+        "name": "Test Bull", "sector": "Technology", "is_etf": False, "close": 200.0, "ma50": 196.0,
+        "pct_above_ma50": 2.04, "bull_passed": True, "bear_passed": False, "inst_action": "BULL_ALPHA",
+        "alpha_percentile": 92.0, "mf_score": 0.8, "rsi14": 54.0, "passed": True,
+    }
+    with patch("yfinance.Ticker", return_value=_MockTicker()):
+        out_opt = scan_symbol_options(
+            "TESTB", sc_bull, {}, {"dividend_yield": 0.5}, vol_stats,
+            pd.Timestamp("2026-12-18").to_pydatetime(), "NEUTRAL_CHOP",
+            load_settings()["options"],
+        )
+    assert out_opt["status"] == "no_aligned_bull_spread", f"Silent direction flip detected: {out_opt}"
+
+    # Verify exact zero day-0 residual when basis_adj applied
+    val0 = _bs_vertical_np(np.array([266.54]), 270.0, 265.0, 28 / 365, 0.143, 0.158, 0.042, 0.013, "BEAR", 0.0)[0]
+    val0_adj = _bs_vertical_np(np.array([266.54]), 270.0, 265.0, 28 / 365, 0.143, 0.158, 0.042, 0.013, "BEAR", 2.16 - val0)[0]
+    assert abs(val0_adj - 2.16) < 1e-6
+    print(f"[PASS] Double-barrier EV (IWM-like RN WR={sim_put['win_rate']}%, EV=${sim_put['ev_1c']:+.1f}), SL-before-TP & no-flip guard verified.")
+
+
+def verify_pipeline_e2e_v52() -> None:
     base_settings = load_settings()
-
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         settings = json.loads(json.dumps(base_settings))
@@ -100,115 +217,90 @@ def verify_pipeline_e2e() -> None:
             "watchlist_csv": str(tmp_path / "config" / "watchlist.csv"),
         }
 
-        watchlist_file = Path(settings["paths"]["watchlist_csv"])
-        watchlist_file.parent.mkdir(parents=True, exist_ok=True)
-        watchlist_file.write_text(
+        wl_file = Path(settings["paths"]["watchlist_csv"])
+        wl_file.parent.mkdir(parents=True, exist_ok=True)
+        wl_file.write_text(
             "\n".join(
                 [
                     "symbol,market,name,sector,futu_code,yfinance_ticker,enabled",
-                    "STRONG.US,US,Strong US Leader,Tech,US.STRONG,STRONG,true",
-                    "0700.HK,HK,Tencent Test,Internet,HK.00700,0700.HK,true",
-                    "WEAK.US,US,Weak Downtrend,Retail,US.WEAK,WEAK,true",
-                    "MICRO.US,US,Too Small Cap,Biotech,US.MICRO,MICRO,true",
-                    "ILLIQ.HK,HK,Low Turnover HK,Industrial,HK.09999,9999.HK,true",
-                    "FARHIGH.US,US,Far Below 52W High,Tech,US.FARHIGH,FARHIGH,true",
+                    "SPY,US,SPDR S&P 500 ETF,Macro ETF,US.SPY,SPY,true",
+                    "QQQ,US,Invesco QQQ,Macro ETF,US.QQQ,QQQ,true",
+                    "LEAD1,US,Strong Leader 1,Technology,US.LEAD1,LEAD1,true",
+                    "LEAD2,US,Strong Leader 2,Healthcare,US.LEAD2,LEAD2,true",
+                    "MID1,US,Mid Asset,Financials,US.MID1,MID1,true",
+                    "WEAK1,US,Weak Breakdown 1,Industrials,US.WEAK1,WEAK1,true",
+                    "CAPIT,US,Capitulated Oversold,Consumer Discretionary,US.CAPIT,CAPIT,true",
                 ]
             ),
             encoding="utf-8",
         )
 
         storage = QuantStorage(settings["paths"]["db_path"], settings["paths"]["csv_dir"])
+        spy_df = _make_series(780, 500.0, 0.0005, 0.009, 60_000_000, seed=1)
+        storage.upsert_ohlcv("SPY", "US", spy_df, source="test")
+        storage.upsert_ohlcv("VIX", "BENCHMARK", pd.DataFrame({"trade_date": spy_df["trade_date"], "open": 17.0, "high": 18.0, "low": 16.0, "close": 17.0, "volume": 0.0, "turnover": 0.0}), source="test")
 
-        # Seed deterministic test bars
-        far_df = _make_series(320, 100.0, 0.0022, 0.010, 1_500_000, seed=11).copy()
-        # Inject a spike 120 bars ago so latest close is >30% below 52W high despite intact MAs
-        far_df.loc[far_df.index[-120], "high"] = float(far_df["close"].iloc[-1]) * 1.60
-        datasets = [
-            ("STRONG.US", "US", _make_series(320, 100.0, 0.0022, 0.012, 1_500_000, seed=11), 500e8),
-            ("0700.HK", "HK", _make_series(320, 300.0, 0.0024, 0.010, 1_000_000, seed=7), 35000e8),
-            ("WEAK.US", "US", _make_series(320, 150.0, -0.0020, 0.015, 1_200_000, seed=33), 400e8),
-            ("MICRO.US", "US", _make_series(320, 50.0, 0.0024, 0.010, 1_000_000, seed=44), 5e8),
-            ("ILLIQ.HK", "HK", _make_series(320, 20.0, 0.0024, 0.010, 50_000, seed=55), 200e8),
-            ("FARHIGH.US", "US", far_df, 600e8),
+        # Build Capitulated oversold series (-18% below MA50) to verify anti-oversold guard
+        capit_df = _make_series(780, 100.0, -0.0005, 0.012, 10_000_000, seed=9)
+        capit_df.loc[capit_df.index[-5:], "close"] = capit_df["close"].iloc[-60:-5].mean() * 0.80
+        capit_df.loc[capit_df.index[-5:], "low"] = capit_df["close"].iloc[-5:] * 0.99
+        capit_df.loc[capit_df.index[-5:], "high"] = capit_df["close"].iloc[-5:] * 1.01
+
+        rows_spec = [
+            ("QQQ", _make_series(780, 420.0, 0.0007, 0.011, 45_000_000, seed=2), 200e9, 0.55),
+            ("LEAD1", _make_series(780, 180.0, 0.0012, 0.012, 30_000_000, seed=3), 150e9, 0.20),
+            ("LEAD2", _make_series(780, 140.0, 0.0010, 0.010, 20_000_000, seed=4), 120e9, 2.10),
+            ("MID1", _make_series(780, 90.0, 0.0002, 0.011, 15_000_000, seed=5), 80e9, 1.50),
+            ("WEAK1", _make_series(780, 150.0, -0.0009, 0.012, 20_000_000, seed=6), 50e9, 0.80),
+            ("CAPIT", capit_df, 30e9, 0.0),
         ]
-
-        for sym, mkt, df, mcap in datasets:
-            inserted = storage.upsert_ohlcv(sym, mkt, df, source="synthetic_test")
-            assert inserted == 320, f"Expected 320 bars for {sym}, got {inserted}"
+        for sym, df, mcap, div_y in rows_spec:
+            storage.upsert_ohlcv(sym, "US", df, source="test")
             storage.upsert_fundamentals(
                 {
-                    "symbol": sym,
-                    "market": mkt,
-                    "as_of_date": "2026-12-03",
-                    "currency": "HKD" if mkt == "HK" else "USD",
-                    "market_cap": mcap,
-                    "pe_ttm": 22.5,
-                    "roe": 0.21,
-                    "revenue_growth": 0.18,
-                    "source": "synthetic_test",
-                }
+                    "symbol": sym, "market": "US", "as_of_date": "2026-12-18", "currency": "USD",
+                    "market_cap": mcap, "pe_ttm": 20.0, "roe": 0.22, "revenue_growth": 0.14,
+                    "dividend_yield": div_y, "ex_dividend_date": "2026-12-22" if sym == "LEAD1" else None,
+                    "source": "test",
+                },
+                export_csv=False,
             )
+        storage.export_latest_fundamentals_csv()
 
-        # Verify HK orderbook persistence
-        storage.insert_orderbook(
-            {
-                "symbol": "0700.HK",
-                "market": "HK",
-                "bids": [{"price": 450.0, "volume": 12000, "orders": 35}],
-                "asks": [{"price": 450.2, "volume": 8000, "orders": 22}],
-                "source": "futu_openapi_mock",
-            }
-        )
+        # 1) Screener check
+        sc_res = run_screening(settings, universe_mode="watchlist", run_date="2026-12-18")
+        full_df = pd.read_csv(sc_res["full_csv"]).set_index("symbol")
+        assert not bool(full_df.loc["CAPIT", "bear_passed"]), "Oversold <-10.5% stock MUST NOT pass bear_passed!"
 
-        # Verify Catalyst persistence
-        cat_path = save_catalysts_payload(
-            [
-                {
-                    "symbol": "STRONG.US",
-                    "earnings_date": "2027-01-25",
-                    "ex_dividend_date": None,
-                    "major_news": ["AI accelerator demand exceeds guidance"],
-                    "risk_flags": [],
-                    "summary": "基本面催化劑正向，距離業績期尚餘超過一個月。",
-                }
-            ],
-            settings,
-            scan_date="2026-12-03",
-        )
-        assert cat_path.exists()
+        # 2) Multi-phase 5-cohort Barbell Backtest check
+        bt_res = run_batch_backtest(settings, ["SPY", "QQQ", "LEAD1", "LEAD2", "MID1", "WEAK1", "CAPIT"], run_date="2026-12-18")
+        pf = bt_res["portfolio_summary"]
+        assert set(pf["cohort_returns_pct"].keys()) == {"Mon", "Tue", "Wed", "Thu", "Fri"}
+        assert {"slip_002", "slip_004", "slip_006", "slip_010", "close_only_004"}.issubset(pf["stress_tests"].keys())
+        assert pf["stress_tests"]["slip_002"]["return_pct"] >= pf["stress_tests"]["slip_010"]["return_pct"]
 
-        # Run Stage 2 Screener
-        screen_res = run_screening(settings, universe_mode="watchlist", run_date="2026-12-03")
-        passed_syms = {c["symbol"] for c in screen_res["candidates"]}
-        assert passed_syms == {"STRONG.US", "0700.HK"}, f"Unexpected passed symbols: {passed_syms}"
-        assert Path(screen_res["candidates_csv"]).exists()
-        assert Path(screen_res["full_csv"]).exists()
-        full_df = pd.read_csv(screen_res["full_csv"]).set_index("symbol")
-        assert "market_cap_out_of_range" in str(full_df.loc["MICRO.US", "fail_reasons"])
-        assert "low_turnover" in str(full_df.loc["ILLIQ.HK", "fail_reasons"])
-        assert "far_from_52w_high" in str(full_df.loc["FARHIGH.US", "fail_reasons"])
-        weak_reasons = str(full_df.loc["WEAK.US", "fail_reasons"])
-        assert any(tag in weak_reasons for tag in ("close<=ma50", "ma50<=ma150", "ma150<=ma200")), weak_reasons
-        print(f"[PASS] Stage 2 Screener filtered 5 -> {len(passed_syms)} candidates: {sorted(passed_syms)}")
+        # 3) Auto-catalysts check: dividend_yield 0.20 -> "0.20%" (NOT "20.00%"!), no "2800.HK", no "賣方期權"
+        cats = build_auto_catalysts(settings, run_date="2026-12-18")
+        cat_txt = json.dumps(cats, ensure_ascii=False)
+        assert "2800.HK" not in cat_txt
+        assert "賣方期權" not in cat_txt
+        lead1_cat = next((c for c in cats if c["symbol"] == "LEAD1"), None)
+        assert lead1_cat and lead1_cat["dividend_amount"] == "股息率 0.20%", f"Dividend bug: {lead1_cat}"
 
-        # Run Stage 3 Backtester
-        bt_res = run_batch_backtest(settings, sorted(passed_syms), run_date="2026-12-03")
-        assert bt_res["count"] == 2
-        for m in bt_res["results"]:
-            assert m["status"] == "ok"
-            assert m["total_trades"] >= 1
-            assert m["max_drawdown"] <= 0.0
-            assert m["suggested_stop_loss"] < m["suggested_entry"] < m["suggested_target"]
-            print(
-                f"[PASS] Stage 3 Backtest {m['symbol']}: "
-                f"trades={m['total_trades']}, win_rate={m['win_rate']}%, "
-                f"max_dd={m['max_drawdown']}%, sharpe={m['sharpe_ratio']}, "
-                f"entry={m['suggested_entry']}, target={m['suggested_target']}, sl={m['suggested_stop_loss']}"
-            )
+        # 4) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings
+        html_path = export_dashboard(settings, run_date="2026-12-18")
+        html_txt = html_path.read_text(encoding="utf-8")
+        assert "v5.2" in html_txt
+        assert "220 筆雙向價差勝率" not in html_txt
+        assert "9792" not in html_txt
+        assert "quantpulse_positions_" in html_txt
+        print(f"[PASS] Full v5.2 E2E (Screener, 5-Cohort Backtest, Catalysts, Dashboard) verified.")
 
 
 if __name__ == "__main__":
     verify_resilience_utilities()
     verify_workflow_syntax()
-    verify_pipeline_e2e()
-    print("ALL VERIFICATION CHECKS PASSED.")
+    verify_macro_regime_vix_deescalation()
+    verify_double_barrier_and_no_flip()
+    verify_pipeline_e2e_v52()
+    print("ALL V5.2 VERIFICATION CHECKS PASSED.")

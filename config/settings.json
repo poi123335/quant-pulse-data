@@ -1,5 +1,5 @@
 {
-  "project_name": "Institutional US Barbell Convexity Desk v5",
+  "project_name": "Institutional US Barbell Convexity Desk v5.2",
   "timezone": "Asia/Hong_Kong",
   "paths": {
     "db_path": "data/quant_data.db",
@@ -33,7 +33,7 @@
     }
   },
   "screening": {
-    "model_version": "v5_bidirectional_us_convexity",
+    "model_version": "v5.2_bidirectional_us_convexity",
     "market_cap_min": 2000000000,
     "market_cap_max": 10000000000000,
     "ma_short": 50,
@@ -41,9 +41,14 @@
     "ma_long": 200,
     "bull_alpha_percentile": 70.0,
     "bear_short_percentile": 28.0,
+    "min_pullback_below_ma50_pct": -4.0,
     "max_overextension_above_ma50_pct": 10.0,
+    "max_bear_distance_below_ma50_pct": -10.5,
+    "min_bear_distance_below_ma50_pct": -0.8,
     "max_rsi_for_new_long": 67.0,
+    "min_rsi_for_new_long": 36.0,
     "min_rsi_for_new_short": 34.0,
+    "max_rsi_for_new_short": 58.0,
     "earnings_embargo_days": 7,
     "factor_weights": {
       "residual_momentum": 0.38,
@@ -67,16 +72,20 @@
     "max_sector_spreads": 2,
     "max_pairwise_corr": 0.78,
     "rebalance_frequency_days": 14,
-    "gtc_take_profit_pct": 0.55,
+    "gtc_take_profit_pct": 0.65,
     "gtc_stop_loss_pct": 0.40,
+    "use_intraday_option_sl": false,
     "roll_exit_dte": 14
   },
   "backtest": {
-    "strategy_version": "v5_barbell_bidirectional_debit",
+    "strategy_version": "v5.2_barbell_multiphase_debit",
     "lookback_trading_days": 504,
     "initial_capital": 8000.0,
     "commission_rate": 0.001,
     "slippage_rate": 0.0005,
+    "option_slippage_per_share": 0.04,
+    "option_entry_iv_mult": 1.05,
+    "option_mark_iv_mult": 1.05,
     "risk_free_rate_annual": 0.042,
     "atr_period": 14,
     "stop_loss_atr_multiplier": 2.8,
@@ -86,7 +95,7 @@
     "max_holding_days": 180
   },
   "options": {
-    "model_version": "v5_positive_skew_debit_only",
+    "model_version": "v5.2_double_barrier_debit_only",
     "positive_skew_debit_only": true,
     "scan_all_us_watchlist": true,
     "ideal_dte": 38,
@@ -96,11 +105,16 @@
     "min_reward_risk_ratio": 1.20,
     "max_debit_1c_tier1_usd": 240.0,
     "max_debit_1c_hard_usd": 360.0,
-    "gtc_tp_gain_mult": 0.55,
+    "gtc_tp_gain_mult": 0.65,
     "gtc_sl_loss_mult": 0.40,
-    "max_leg_spread_pct": 14.0,
-    "min_leg_open_interest": 80,
-    "slippage_spread_fraction": 0.15,
-    "commission_per_leg_usd": 0.65
+    "use_intraday_option_sl": false,
+    "max_leg_spread_pct": 10.0,
+    "tier1_max_spread_pct": 5.0,
+    "tier2_max_spread_pct": 8.0,
+    "min_leg_open_interest": 100,
+    "slippage_spread_fraction": 0.25,
+    "commission_per_leg_usd": 0.65,
+    "min_ev_tier1_usd": -2.0,
+    "min_win_rate_pct": 42.0
   }
 }

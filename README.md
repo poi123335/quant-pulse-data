@@ -1,57 +1,44 @@
-# Institutional Quant Research Pipeline (機構級自動化投研系統)
+# QuantPulse v5.2 — US Barbell Convexity Desk
 
-基於機構投資研究分工模式建立的三階段自動化交易研究系統，結合 Python 量化引擎與 Antigravity 多代理工作流（Multi-Agent Workflow）。
+全美股 **72 隻高流動性資產**（60 隻美股龍頭 + 12 隻零財報地雷宏觀／板塊／避險 ETF）之**全天候槓鈴正偏度期權工作台**，專為 `< $10,000 USD` 小倉戶設計。
 
-## 系統架構
+## 核心架構（`v5.2`）
 
-```
-Stage 1: Data Collection & Catalyst Monitoring
-  ├── 美股 OHLCV + 基本面比率 (yfinance) ─────────┐
-  ├── 港股 K 線 + 基本面 + 10 檔實時盤口 (富途 OpenAPI) ├──▶ SQLite (data/quant_data.db) + CSV (data/csv/)
-  └── Browser Agent 催化劑監察（業績日、除淨日、重大新聞）┘
-                        │
-                        ▼
-Stage 2: Quantitative Stock Screening
-  └── 市值 10–100,000 億 + Close > MA50 > MA150 > MA200 + 20日成交額過濾
-                        │
-                        ▼  data/screening/candidates_YYYY-MM-DD.csv / .json
-Stage 3: Multi-Agent Parallel Analysis & Backtesting (Antigravity run_workflow)
-  ├── Parallel Agent A: 量化策略回測（勝率、最大回撤、夏普比率、ATR 止蝕與目標價）
-  ├── Parallel Agent B: 業績與基本面風險審計（14天業績窗口、除淨、新聞風險）
-  └── Chief Strategist: 整合生成每日機構級研究報告 -> reports/daily_report_YYYY-MM-DD.md
-```
+- **資金結構**：`>= 75%` 保本現金／貨幣基金收息底盤 ＋ `<= 25%` 雙向正偏度買方價差（`Bull Call Debit Spread` / `Bear Put Debit Spread`）。
+- **100% 正偏度紀律**：封頂開倉成本（`TIER_1 <= $240/張`），`Max Profit >= 1.20x Max Loss`，嚴禁所有賣方收金策略。
+- **GTC 波段紀律**：`+55%` 止盈 / `-40%` 截損 / `14 DTE` 換月，並嚴格禁止超賣底追空（`<-10.5% vs MA50` 或 `RSI < 34`）。
+- **誠實定量驗證（`v5.2` 審計升級）**：
+  - `src/options/premium_scanner.py`：即時未還原 `spot` 同步、雙重障礙逐日 BS 路徑模擬（`SL` 先於 `TP` 保守排序，同時輸出**漂移中性 EV** 與 **3 年實證 EV**）、禁止反向兜底翻單。
+  - `src/backtest/engine.py`：與 `settings.json` 規則 100% 同步、統一 IV 估值、**週一至週五 5 相位平均回測**及內置滑點壓力測試矩陣。
 
-## 快速開始
+## 六階段流程
 
-### 1. 安裝依賴
 ```powershell
-pip install -r requirements.txt
-```
-> 若使用港股實時盤口與 K 線，請同時啟動本地 **富途 OpenD**（預設 `127.0.0.1:11111`）。若 OpenD 未啟動，系統可自動切換 `yfinance` 作為港股日線降級備援。
-
-### 2. 設定觀察名單與篩選參數
-- 編輯 `config/watchlist.csv` 新增或調整美股 / 港股清單
-- 編輯 `config/settings.json` 調整市值範圍、均線週期、流動性成交額門檻與回測參數
-
-### 3. 執行各階段腳本
-```powershell
-# 階段 1：抓取行情與基本面數據
-python src/collectors/run_collect.py --markets US HK
-
-# 階段 2：開市前量化選股出表
-python src/screener/trend_screener.py --universe watchlist
-
-# 階段 3：對候選股執行策略回測
-python src/backtest/engine.py --candidates-json data/screening/candidates_YYYY-MM-DD.json
-```
-
-或一鍵執行盤前 PowerShell 腳本：
-```powershell
+# 一鍵執行（收集 → 多空選股 → 雙重障礙期權掃描 → 5相位回測 → 自動催化劑 → 儀表板 + GitHub 同步）
 .\scripts\run_premarket_pipeline.ps1
+
+# 或雙擊一鍵批次檔
+.\Update_QuantPulse_Now.bat
 ```
 
-### 4. 透過 Antigravity 執行全自動 Multi-Agent 研究工作流
-將本資料夾設為工作區後，直接向 Antigravity 下達指令：
-> 「請用 `workflows/daily_research_workflow.py` 執行今日嘅三階段量化投研流程，生成每日研究報告。」
+分步指令：
 
-Antigravity 會自動載入 `.agents/skills/quant-daily-pipeline/SKILL.md` 並透過 `run_workflow` 平行派發 Browser Agent、量化回測 Agent、業績風險審計 Agent 及首席策略師 Agent。
+```powershell
+python src/collectors/run_collect.py --markets US --no-futu
+python src/screener/trend_screener.py --universe watchlist --date YYYY-MM-DD
+python src/options/premium_scanner.py --all-us --date YYYY-MM-DD
+python src/backtest/engine.py --all-watchlist --date YYYY-MM-DD
+python src/collectors/auto_catalysts.py --date YYYY-MM-DD
+python src/dashboard/build_dashboard.py --date YYYY-MM-DD
+```
+
+## 測試驗證
+
+```powershell
+python tests/verify_pipeline.py
+```
+
+## 雲端自動排程 & Android App 同步
+
+- **GitHub Actions**（`.github/workflows/daily_premarket.yml`）：逢星期一至五於美股盤中 (`14:50 UTC`) 與收市後結算 (`21:30 UTC`) 自動更新 `reports/dashboard_data_latest.json` 及 `reports/dashboard_latest.html`。
+- **QuantPulse Android App**（`android-app/`）：自動拉取 GitHub Raw JSON，支援雙重障礙數據展示、多空政權通知推送及本機持倉監控備份（匯出／匯入 JSON）。

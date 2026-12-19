@@ -1,15 +1,17 @@
-"""Stage 3 Institutional Barbell Convexity Backtest & Spread Portfolio Allocator (v5):
+"""Stage 3 Institutional Barbell Convexity Backtest & Spread Portfolio Allocator (v5.2):
 
-Simulates and allocates the exact Small-Account (<$10,000 USD, default $8,000) Institutional Barbell Strategy:
-- 75%+ Safe Cash / Money-Market Treasury Floor (~4.2% annual risk-free yield -> zero crash blowup risk)
-- <= 25% Active Bidirectional Positive-Skew Debit Spread Sleeve (`Bull Call Debit Spread` + `Bear Put Debit Spread`):
-  * Strict point-in-time signals (zero look-ahead bias) across the 72-asset US Stock & Macro ETF universe
-  * Daily Black-Scholes option spread mark-to-market with realistic VRP, bid-ask slippage, and $2.60/contract round-trip commissions
-  * Daily GTC Bracket Execution: `+85%` Profit Target, `-50%` Debit Stop-Loss, and `14 DTE` Mandatory Time-Stop Roll
-  * Macro Regime Directional Mix:
-      - `RISK_ON`:  Up to 4 Bull Call Spreads + 1 Bear Put Spread hedge
-      - `NEUTRAL_CHOP`: Up to 3 Bull Call Spreads + 2 Bear Put Spreads (market-neutral convexity)
-      - `RISK_OFF`: Up to 1-2 Safe-Haven/Fortress Bull Call Spreads + 3-4 Bear Put Spreads (profits from bear breakdowns!)
+Aligns the 2-year walk-forward simulation 100% with live `settings.json` rules & eliminates single-phase illusions:
+- 75%+ Safe Cash / Money-Market Treasury Floor (~4.2% annual risk-free yield)
+- <= 25% Active Bidirectional Positive-Skew Debit Spread Sleeve (`Bull Call` + `Bear Put`):
+  * Strict point-in-time signals (t-1 close data only, zero look-ahead bias) across the 72-asset US universe
+  * Reads exact live thresholds from `settings.json` (`+55%` GTC TP, `-40%` GTC SL, `14 DTE` roll, `-10.5%` bear
+    anti-oversold floor, `-4% .. +10%` bull pullback zone, `RSI14` guards)
+  * Matched entry & mark/exit IV (`1.05x Yang-Zhang 20d`), near-ATM BS delta selection (`40Δ-62Δ` long leg),
+    dividend yield `q`, `$2.60/contract` round-trip commissions, and conservative SL-before-TP bar ordering
+  * True Multi-Phase 5-Cohort Ensemble (Mon / Tue / Wed / Thu / Fri independent cohorts averaged daily)
+    so reported performance is NOT a cherry-picked weekday artifact!
+  * Built-in Slippage & Close-Only Stress Test Matrix (`$0.02 / $0.04 / $0.06 / $0.10/sh` + `close_only`)
+    and P&L attribution (`Cash Interest` vs `Bull Call P&L` vs `Bear Put P&L`).
 """
 from __future__ import annotations
 
@@ -31,25 +33,58 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config_loader import load_settings, load_watchlist, resolve_path
 from src.regime.macro_regime import compute_historical_regime_series, evaluate_live_macro_regime, yang_zhang_vol_series
 from src.storage.db import QuantStorage
-from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, safe_read_csv, safe_read_json
+from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, safe_read_json
 
 LOG = get_logger("backtest.v5_barbell")
+
+WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri")
+ETF_DIV_MAP = {
+    "SPY": 0.013, "QQQ": 0.006, "IWM": 0.013, "SMH": 0.006,
+    "XLK": 0.007, "XLF": 0.015, "XLE": 0.032, "XLV": 0.016,
+    "XLI": 0.014, "XLY": 0.008, "GLD": 0.0, "TLT": 0.038,
+}
 
 
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
-def _bs_option_price(spot: float, strike: float, t_years: float, sigma: float, r: float = 0.042, is_call: bool = True) -> float:
+def _bs_option_price(
+    spot: float,
+    strike: float,
+    t_years: float,
+    sigma: float,
+    r: float = 0.042,
+    q: float = 0.008,
+    is_call: bool = True,
+) -> float:
     if t_years <= 1e-5:
         return max(0.0, spot - strike) if is_call else max(0.0, strike - spot)
     sigma = max(0.08, min(2.0, sigma))
     vol_sqrt_t = sigma * math.sqrt(t_years)
-    d1 = (math.log(max(spot, 1e-4) / max(strike, 1e-4)) + (r + 0.5 * sigma * sigma) * t_years) / vol_sqrt_t
+    d1 = (math.log(max(spot, 1e-4) / max(strike, 1e-4)) + (r - q + 0.5 * sigma * sigma) * t_years) / vol_sqrt_t
     d2 = d1 - vol_sqrt_t
+    disc_q = math.exp(-q * t_years)
+    disc_r = math.exp(-r * t_years)
     if is_call:
-        return max(0.0, spot * _norm_cdf(d1) - strike * math.exp(-r * t_years) * _norm_cdf(d2))
-    return max(0.0, strike * math.exp(-r * t_years) * _norm_cdf(-d2) - spot * _norm_cdf(-d1))
+        return max(0.0, spot * disc_q * _norm_cdf(d1) - strike * disc_r * _norm_cdf(d2))
+    return max(0.0, strike * disc_r * _norm_cdf(-d2) - spot * disc_q * _norm_cdf(-d1))
+
+
+def _bs_delta(
+    spot: float,
+    strike: float,
+    t_years: float,
+    sigma: float,
+    r: float = 0.042,
+    q: float = 0.008,
+    is_call: bool = True,
+) -> float:
+    if t_years <= 1e-5 or sigma <= 0.01:
+        return 1.0 if (is_call and spot > strike) else (-1.0 if (not is_call and spot < strike) else 0.0)
+    d1 = (math.log(max(spot, 1e-4) / max(strike, 1e-4)) + (r - q + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+    disc_q = math.exp(-q * t_years)
+    return disc_q * _norm_cdf(d1) if is_call else disc_q * (_norm_cdf(d1) - 1.0)
 
 
 def _bs_vertical_debit_value(
@@ -60,10 +95,11 @@ def _bs_vertical_debit_value(
     sigma: float,
     direction: str,
     r: float = 0.042,
+    q: float = 0.008,
 ) -> float:
     is_call = direction == "BULL"
-    v_long = _bs_option_price(spot, k_long, t_years, sigma, r=r, is_call=is_call)
-    v_short = _bs_option_price(spot, k_short, t_years, sigma, r=r, is_call=is_call)
+    v_long = _bs_option_price(spot, k_long, t_years, sigma, r=r, q=q, is_call=is_call)
+    v_short = _bs_option_price(spot, k_short, t_years, sigma, r=r, q=q, is_call=is_call)
     width = abs(k_short - k_long)
     return float(np.clip(v_long - v_short, 0.0, width))
 
@@ -107,9 +143,9 @@ def run_symbol_backtest(
     bt_cfg = settings["backtest"]
     sc_cfg = settings["screening"]
 
-    strategy_name = str(bt_cfg.get("strategy_version", "v5_barbell_bidirectional_debit"))
+    strategy_name = str(bt_cfg.get("strategy_version", "v5.2_barbell_multiphase_debit"))
     lookback_days = int(bt_cfg.get("lookback_trading_days", 504))
-    initial_capital = 100000.0  # Normalized 100k index for single-symbol chart curve consistency
+    initial_capital = 100000.0
     commission = float(bt_cfg.get("commission_rate", 0.001))
     slippage = float(bt_cfg.get("slippage_rate", 0.0005))
     rf_annual = float(bt_cfg.get("risk_free_rate_annual", 0.042))
@@ -330,128 +366,126 @@ def _construct_synthetic_debit_ticket(
     direction: str,
     max_debit_usd: float = 240.0,
     r: float = 0.042,
+    q: float = 0.008,
+    iv_mult: float = 1.05,
+    entry_slip_sh: float = 0.04,
+    comm_side: float = 1.30,
+    min_rr: float = 1.20,
 ) -> dict[str, Any] | None:
-    """Constructs a point-in-time 38-DTE positive-skew Debit Spread (`R:R >= 1.25x`, `debit <= max_debit_usd`)
-    enforcing institutional Gamma width (`>= 2.2%` of spot) and controlled volatility (`YZ <= 52%`, avoiding IV crush)
-    with realistic implied vol (1.05x YZ realized vol) + bid-ask slippage ($0.03/sh) + $2.60 commission.
+    """Constructs a point-in-time 38-DTE near-ATM positive-skew Debit Spread matching live `v5.2` rules:
+    - Long leg delta in `[0.40, 0.62]`, short leg delta in `[0.18, 0.48]` (Vega-neutralized).
+    - Uses exact `entry_slip_sh` per share and `iv_mult` matched with daily mark/exit IV!
     """
     if yz_vol > 0.55:
-        return None  # Institutional Vol Filter: never buy overpriced >55% vol options vulnerable to IV crush
+        return None
     t_entry = 38.0 / 365.0
-    iv_entry = max(0.13, min(0.62, yz_vol * 1.04))
-    # Volatility-scaled width capped at $5.0 so $300-$1,000 mega-cap Alpha leaders (SPY/QQQ/MA/AAPL/META/LLY) fit <= $240!
+    iv_entry = max(0.13, min(0.62, yz_vol * iv_mult))
+    is_call = direction == "BULL"
     min_gamma_w = max(1.5, min(5.0, spot * yz_vol * 0.035))
 
     candidate_widths = [w for w in (2.0, 2.5, 3.0, 4.0, 5.0, 7.5) if w >= min_gamma_w]
     if not candidate_widths:
         return None
 
+    step = 0.5 if spot < 60 else (1.0 if spot < 200 else 2.5)
+    # Test ATM and slight OTM anchors matching live 40Δ-62Δ long-leg selector
+    multipliers = (1.0, 1.008, 0.992, 1.016) if is_call else (1.0, 0.992, 1.008, 0.984)
+
     best_ticket = None
+    best_score = -999.0
     for w in candidate_widths:
-        step = 0.5 if spot < 60 else (1.0 if spot < 200 else 2.5)
-        # Anchor long leg slightly OTM (~0.45 Delta) so R:R >= 1.25x on both Calls and Puts
-        if direction == "BULL":
-            k_long = round((spot * 1.008) / step) * step
-            k_short = k_long + w
-        else:
-            k_long = round((spot * 0.992) / step) * step
-            k_short = max(0.5, k_long - w)
-            if k_long - k_short < min_gamma_w:
+        for mult in multipliers:
+            k_long = round((spot * mult) / step) * step
+            k_short = (k_long + w) if is_call else max(0.5, k_long - w)
+            if not is_call and (k_long - k_short) < min_gamma_w:
+                continue
+            d_long = abs(_bs_delta(spot, k_long, t_entry, iv_entry, r=r, q=q, is_call=is_call))
+            d_short = abs(_bs_delta(spot, k_short, t_entry, iv_entry, r=r, q=q, is_call=is_call))
+            if not (0.40 <= d_long <= 0.62) or not (0.18 <= d_short <= 0.48):
                 continue
 
-        theo_debit = _bs_vertical_debit_value(spot, k_long, k_short, t_entry, iv_entry, direction, r=r)
-        exec_debit = theo_debit + 0.02  # Liquid penny/nickel-wide US ETF & mega-cap vertical combo fill
-        debit_1c = exec_debit * 100.0 + 1.30
-        max_profit_1c = max(0.0, (w - exec_debit) * 100.0 - 1.30)
+            theo_debit = _bs_vertical_debit_value(spot, k_long, k_short, t_entry, iv_entry, direction, r=r, q=q)
+            exec_debit = theo_debit + entry_slip_sh
+            debit_1c = exec_debit * 100.0 + comm_side
+            max_profit_1c = max(0.0, (w - exec_debit) * 100.0 - comm_side)
 
-        if debit_1c < 50.0 or debit_1c > max_debit_usd or max_profit_1c <= 0:
-            continue
-        rr = max_profit_1c / debit_1c
-        if 1.20 <= rr <= 2.60:
-            qty = max(1, min(2, int(max_debit_usd // debit_1c)))
-            best_ticket = {
-                "symbol": symbol,
-                "sector": sector,
-                "direction": direction,
-                "k_long": k_long,
-                "k_short": k_short,
-                "width": w,
-                "qty": qty,
-                "entry_spot": spot,
-                "entry_iv": iv_entry,
-                "entry_debit_sh": exec_debit,
-                "debit_1c": debit_1c * qty,
-                "unit_debit_1c": debit_1c,
-                "rem_calendar_days": 38.0,
-            }
-            if 130.0 <= debit_1c * qty <= max_debit_usd:
-                break
-
+            if debit_1c < 45.0 or debit_1c > max_debit_usd or max_profit_1c <= 0:
+                continue
+            rr = max_profit_1c / debit_1c
+            if min_rr <= rr <= 2.60:
+                sc = 10.0 - abs(d_long - 0.50) * 50.0 + (4.0 if 130.0 <= debit_1c <= max_debit_usd else 0.0) + min(rr, 1.8) * 2.0
+                if sc > best_score:
+                    best_score = sc
+                    best_ticket = {
+                        "symbol": symbol,
+                        "sector": sector,
+                        "direction": direction,
+                        "k_long": k_long,
+                        "k_short": k_short,
+                        "width": w,
+                        "qty": 1,
+                        "div_q": q,
+                        "entry_spot": spot,
+                        "entry_iv": iv_entry,
+                        "entry_debit_sh": exec_debit,
+                        "debit_1c": debit_1c,
+                        "unit_debit_1c": debit_1c,
+                        "rem_calendar_days": 38.0,
+                    }
     return best_ticket
 
 
-def run_walkforward_barbell_backtest(
+def _prepare_barbell_universe(
     storage: QuantStorage,
     watchlist: list[dict[str, str]],
     settings: dict[str, Any],
-) -> dict[str, Any]:
-    """Strict zero-look-ahead 2-year (504-day) Walk-Forward Simulation of the $8,000 Barbell Strategy:
-    - >= 75% Cash earning `risk_free_rate_annual` (4.2% T-bill yield)
-    - <= 25% Active Bidirectional `Bull Call` & `Bear Put` Debit Spreads marked daily via Black-Scholes
-      with `+85%` GTC Take-Profit, `-50%` GTC Stop-Loss, and `14 DTE` Mandatory Time-Stop Exit!
-    """
-    bt_cfg = settings["backtest"]
-    pf_cfg = settings.get("portfolio", {})
-
-    lookback_days = int(bt_cfg.get("lookback_trading_days", 504))
-    initial_capital = float(pf_cfg.get("reference_capital_usd", 8000.0))
-    rf_annual = float(bt_cfg.get("risk_free_rate_annual", 0.042))
-    rf_daily = rf_annual / 252.0
-
-    opt_budget_frac = float(pf_cfg.get("active_options_budget_pct", 25.0)) / 100.0
-    max_spreads = int(pf_cfg.get("max_concurrent_spreads", 6))
-    max_sec_spreads = int(pf_cfg.get("max_sector_spreads", 2))
-    max_corr = float(pf_cfg.get("max_pairwise_corr", 0.78))
-    tp_mult = float(pf_cfg.get("gtc_take_profit_pct", 0.85))
-    sl_mult = float(pf_cfg.get("gtc_stop_loss_pct", 0.50))
-
+) -> dict[str, Any] | None:
     spy_df = storage.get_ohlcv("SPY")
     vix_df = storage.get_ohlcv("VIX")
     regime_hist = compute_historical_regime_series(spy_df, vix_df)
     if regime_hist.empty or len(regime_hist) < 260:
-        return {}
+        return None
 
     cal_dates = regime_hist.index.tolist()
-    close_dict: dict[str, pd.Series] = {}
-    high_dict: dict[str, pd.Series] = {}
-    low_dict: dict[str, pd.Series] = {}
-    yz_dict: dict[str, pd.Series] = {}
+    close_dict, high_dict, low_dict, yz_dict, rsi_dict = {}, {}, {}, {}, {}
     sector_map: dict[str, str] = {}
+    div_map: dict[str, float] = {}
 
     for item in watchlist:
         sym = item["symbol"]
         sector_map[sym] = item.get("sector", "Other")
+        div_map[sym] = ETF_DIV_MAP.get(sym, 0.008)
         odf = storage.get_ohlcv(sym)
         if odf.empty or len(odf) < 220:
             continue
         w = odf.sort_values("trade_date").copy()
         w["td"] = pd.to_datetime(w["trade_date"]).dt.strftime("%Y-%m-%d")
         w = w.drop_duplicates("td", keep="last")
+        c_s = w["close"].astype(float)
+        delta = c_s.diff()
+        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean()
+        rsi_s = (100.0 - (100.0 / (1.0 + gain / loss.replace(0, np.nan)))).fillna(50.0)
+        rsi_s.index = w["td"].values
+
         yz_s = yang_zhang_vol_series(w, 20)
         yz_s.index = w["td"].values
         idx_w = w.set_index("td")
+
         close_dict[sym] = idx_w["close"].astype(float).reindex(cal_dates).ffill()
         high_dict[sym] = idx_w["high"].astype(float).reindex(cal_dates).ffill()
         low_dict[sym] = idx_w["low"].astype(float).reindex(cal_dates).ffill()
         yz_dict[sym] = yz_s.reindex(cal_dates).ffill().fillna(0.25)
+        rsi_dict[sym] = rsi_s.reindex(cal_dates).ffill().fillna(50.0)
 
     if not close_dict:
-        return {}
+        return None
 
     close_mat = pd.DataFrame(close_dict, index=cal_dates)
     high_mat = pd.DataFrame(high_dict, index=cal_dates)
     low_mat = pd.DataFrame(low_dict, index=cal_dates)
     yz_mat = pd.DataFrame(yz_dict, index=cal_dates)
+    rsi_mat = pd.DataFrame(rsi_dict, index=cal_dates)
     ret_mat = close_mat.pct_change().fillna(0.0).clip(-0.35, 0.35)
     log_ret_mat = np.log((close_mat / close_mat.shift(1)).clip(lower=0.5, upper=1.8)).fillna(0.0)
     spy_log_ret = np.log((regime_hist["spy_close"] / regime_hist["spy_close"].shift(1)).clip(lower=0.7, upper=1.4)).fillna(0.0)
@@ -460,31 +494,157 @@ def run_walkforward_barbell_backtest(
     ma150_mat = close_mat.rolling(150, min_periods=100).mean()
     ma200_mat = close_mat.rolling(200, min_periods=140).mean()
 
+    lookback_days = int(settings["backtest"].get("lookback_trading_days", 504))
     start_idx = max(252, len(cal_dates) - lookback_days)
-    sim_dates = cal_dates[start_idx:]
+    sc_cfg = settings["screening"]
+    min_bull_p50 = float(sc_cfg.get("min_pullback_below_ma50_pct", -4.0))
+    max_bull_p50 = float(sc_cfg.get("max_overextension_above_ma50_pct", 10.0))
+    min_bear_p50 = float(sc_cfg.get("max_bear_distance_below_ma50_pct", -10.5))
+    max_bear_p50 = float(sc_cfg.get("min_bear_distance_below_ma50_pct", -0.8))
+    min_rsi_long = float(sc_cfg.get("min_rsi_for_new_long", 36.0))
+    max_rsi_long = float(sc_cfg.get("max_rsi_for_new_long", 67.0))
+    min_rsi_short = float(sc_cfg.get("min_rsi_for_new_short", 34.0))
+    max_rsi_short = float(sc_cfg.get("max_rsi_for_new_short", 58.0))
+
+    # Precompute daily t-1 signal pools & correlations ONCE (massive speedup for 5-cohort + stress matrix!)
+    daily_signals: dict[int, tuple[list[tuple[float, str]], list[tuple[float, str]], pd.DataFrame]] = {}
+    cols = log_ret_mat.columns.tolist()
+    for idx in range(start_idx, len(cal_dates)):
+        prev_idx = idx - 1
+        m_us = spy_log_ret.iloc[prev_idx - 251 : prev_idx + 1]
+        s_win = log_ret_mat.iloc[prev_idx - 251 : prev_idx + 1]
+        m_var = float(m_us.var())
+        if m_var <= 1e-10 or len(m_us) < 200:
+            continue
+
+        m_c = m_us.values - m_us.values.mean()
+        s_v = s_win.values
+        s_c = s_v - s_v.mean(axis=0, keepdims=True)
+        cov_vec = (s_c * m_c[:, None]).sum(axis=0) / max(1, len(m_us) - 1)
+        betas = np.clip(cov_vec / m_var, -1.2, 2.5)
+        eps_mat = s_v - m_us.values[:, None] * betas[None, :]
+        idio_std = np.maximum(eps_mat.std(axis=0), 1e-4)
+
+        ir_12_1 = eps_mat[:-21, :].sum(axis=0) / (idio_std * math.sqrt(max(1, eps_mat.shape[0] - 21)))
+        ir_6_1 = eps_mat[-126:-21, :].sum(axis=0) / (idio_std * math.sqrt(105.0))
+        ir_3_0 = eps_mat[-63:, :].sum(axis=0) / (idio_std * math.sqrt(63.0))
+        res_ir = 0.45 * ir_12_1 + 0.35 * ir_6_1 + 0.20 * ir_3_0
+        ir_z = (res_ir - res_ir.mean()) / max(float(res_ir.std()), 1e-6)
+
+        px_r = close_mat.iloc[prev_idx].values
+        m50_r = ma50_mat.iloc[prev_idx].values
+        m150_r = ma150_mat.iloc[prev_idx].values
+        m200_r = ma200_mat.iloc[prev_idx].values
+        rsi_r = rsi_mat.iloc[prev_idx].values
+
+        bull_pool: list[tuple[float, str]] = []
+        bear_pool: list[tuple[float, str]] = []
+        for k, sym in enumerate(cols):
+            px = float(px_r[k])
+            m50 = float(m50_r[k]) if np.isfinite(m50_r[k]) else 0.0
+            m150 = float(m150_r[k]) if np.isfinite(m150_r[k]) else 0.0
+            m200 = float(m200_r[k]) if np.isfinite(m200_r[k]) else 0.0
+            rsi_v = float(rsi_r[k]) if np.isfinite(rsi_r[k]) else 50.0
+            if px <= 10.0 or m50 <= 0 or m200 <= 0:
+                continue
+            p50 = ((px - m50) / m50) * 100.0
+            z = float(ir_z[k])
+            if px >= m200 * 0.985 and min_bull_p50 <= p50 <= max_bull_p50 and min_rsi_long <= rsi_v <= max_rsi_long and z >= 0.45:
+                bull_pool.append((z + (0.25 if p50 <= 6.5 else 0.0), sym))
+            elif (
+                px < m50
+                and (px < m200 or m50 < m150)
+                and min_bear_p50 <= p50 <= max_bear_p50
+                and min_rsi_short <= rsi_v <= max_rsi_short
+                and z <= -0.45
+            ):
+                bear_pool.append((abs(z), sym))
+
+        bull_pool.sort(reverse=True)
+        bear_pool.sort(reverse=True)
+        daily_signals[idx] = (bull_pool, bear_pool, ret_mat.iloc[max(0, prev_idx - 59) : prev_idx + 1].corr())
+
+    return {
+        "regime_hist": regime_hist,
+        "cal_dates": cal_dates,
+        "start_idx": start_idx,
+        "close_mat": close_mat,
+        "high_mat": high_mat,
+        "low_mat": low_mat,
+        "yz_mat": yz_mat,
+        "sector_map": sector_map,
+        "div_map": div_map,
+        "daily_signals": daily_signals,
+    }
+
+
+def _simulate_single_cohort(
+    uni: dict[str, Any],
+    settings: dict[str, Any],
+    rebal_weekday: int,
+    slippage_sh: float,
+    close_only: bool = False,
+) -> dict[str, Any]:
+    bt_cfg = settings["backtest"]
+    pf_cfg = settings.get("portfolio", {})
+    opt_cfg = settings.get("options", {})
+
+    initial_capital = float(pf_cfg.get("reference_capital_usd", 8000.0))
+    rf_annual = float(bt_cfg.get("risk_free_rate_annual", 0.042))
+    rf_daily = rf_annual / 252.0
+    iv_mult = float(bt_cfg.get("option_mark_iv_mult", bt_cfg.get("option_entry_iv_mult", 1.05)))
+    comm_side = float(opt_cfg.get("commission_per_leg_usd", 0.65)) * 2.0  # $1.30 per 2-leg contract per side
+    min_rr = float(opt_cfg.get("min_reward_risk_ratio", 1.20))
+
+    opt_budget_frac = float(pf_cfg.get("active_options_budget_pct", 25.0)) / 100.0
+    max_spreads = int(pf_cfg.get("max_concurrent_spreads", 6))
+    max_sec_spreads = int(pf_cfg.get("max_sector_spreads", 2))
+    max_corr = float(pf_cfg.get("max_pairwise_corr", 0.78))
+    tp_mult = float(pf_cfg.get("gtc_take_profit_pct", opt_cfg.get("gtc_tp_gain_mult", 0.65)))
+    sl_mult = float(pf_cfg.get("gtc_stop_loss_pct", opt_cfg.get("gtc_sl_loss_mult", 0.40)))
+    use_option_sl = bool(pf_cfg.get("use_intraday_option_sl", opt_cfg.get("use_intraday_option_sl", False)))
+    roll_dte = float(pf_cfg.get("roll_exit_dte", opt_cfg.get("roll_exit_dte", 14)))
+
+    regime_hist = uni["regime_hist"]
+    cal_dates = uni["cal_dates"]
+    start_idx = uni["start_idx"]
+    close_mat = uni["close_mat"]
+    high_mat = uni["high_mat"]
+    low_mat = uni["low_mat"]
+    yz_mat = uni["yz_mat"]
+    sector_map = uni["sector_map"]
+    div_map = uni["div_map"]
+    daily_signals = uni["daily_signals"]
 
     cash = initial_capital
     spy_eq = initial_capital
-    open_spreads: list[dict[str, Any]] = []
-    closed_spread_Count = 0
-    spread_wins = 0
+    interest_usd = 0.0
+    bull_pnl = 0.0
+    bear_pnl = 0.0
+    bull_trades = 0
+    bear_trades = 0
+    bull_wins = 0
+    bear_wins = 0
 
+    open_spreads: list[dict[str, Any]] = []
     port_series: list[float] = []
     spy_series: list[float] = []
     exp_series: list[float] = []
     reg_series: list[str] = []
-    last_rebal_iso_week: tuple[int, int] = (-1, -1)
+    last_rebal_wk: tuple[int, int] = (-1, -1)
 
-    for step_k, idx in enumerate(range(start_idx, len(cal_dates))):
+    for idx in range(start_idx, len(cal_dates)):
         dt = cal_dates[idx]
         prev_idx = idx - 1
         prev_reg = str(regime_hist["regime"].iloc[prev_idx])
 
-        # 1) Cash earns daily money-market T-bill yield
-        cash *= 1.0 + rf_daily
+        # 1) Cash earns daily money-market yield
+        d_int = cash * rf_daily
+        cash += d_int
+        interest_usd += d_int
         spy_eq *= 1.0 + float(regime_hist.loc[dt, "spy_ret"])
 
-        # 2) Mark & manage existing open Debit Spreads (+85% GTC TP / -50% GTC SL / 14-DTE Roll Exit)
+        # 2) Mark & manage existing open Debit Spreads using EXACT live settings.json GTC bracket rules!
         still_open: list[dict[str, Any]] = []
         active_mark_value = 0.0
 
@@ -495,42 +655,50 @@ def run_walkforward_barbell_backtest(
             cur_spot = float(close_mat.loc[dt, sym])
             day_hi = float(high_mat.loc[dt, sym])
             day_lo = float(low_mat.loc[dt, sym])
-            cur_iv = max(0.12, float(yz_mat.loc[dt, sym]) * 1.06)
+            cur_iv = max(0.12, min(0.85, float(yz_mat.loc[dt, sym]) * iv_mult))
+            q = float(pos.get("div_q", 0.008))
 
-            # Intraday best excursion for GTC limit order fill check
-            favorable_spot = day_hi if pos["direction"] == "BULL" else day_lo
-            fav_val = _bs_vertical_debit_value(favorable_spot, pos["k_long"], pos["k_short"], t_rem, cur_iv, pos["direction"])
-            close_val = _bs_vertical_debit_value(cur_spot, pos["k_long"], pos["k_short"], t_rem, cur_iv, pos["direction"])
+            fav_spot = day_hi if pos["direction"] == "BULL" else day_lo
+            adv_spot = day_lo if pos["direction"] == "BULL" else day_hi
+            close_val = _bs_vertical_debit_value(cur_spot, pos["k_long"], pos["k_short"], t_rem, cur_iv, pos["direction"], r=rf_annual, q=q)
+            fav_val = _bs_vertical_debit_value(fav_spot, pos["k_long"], pos["k_short"], t_rem, cur_iv, pos["direction"], r=rf_annual, q=q)
+            adv_val = _bs_vertical_debit_value(adv_spot, pos["k_long"], pos["k_short"], t_rem, cur_iv, pos["direction"], r=rf_annual, q=q)
 
-            cur_m50 = float(ma50_mat.loc[dt, sym]) if pd.notna(ma50_mat.loc[dt, sym]) else cur_spot
-            tp_target_sh = min(pos["width"] - 0.05, pos["entry_debit_sh"] * 1.60)
-
-            # Institutional Debit Spread Exit Rules:
-            # 1) GTC Limit Profit Target (+60% on debit — captures fast Delta/Gamma expansion without waiting for final-day pin)
-            # 2) Underlying Trend Invalidation Stop (avoids hair-trigger option mark whipsaws on 2% noise!)
-            # 3) 10-DTE Time-Stop on stagnant/OTM losers; let ITM winners decay to 2 DTE!
-            trend_broken = (
-                (pos["direction"] == "BULL" and cur_spot < cur_m50 * 0.975)
-                or (pos["direction"] == "BEAR" and cur_spot > cur_m50 * 1.025)
-            )
+            tp_sh = min(pos["width"] - 0.04, pos["entry_debit_sh"] * (1.0 + tp_mult))
+            sl_sh = max(0.05, pos["entry_debit_sh"] * (1.0 - sl_mult))
 
             exit_sh = None
-            if fav_val >= tp_target_sh:
-                exit_sh = tp_target_sh - 0.02
-            elif trend_broken and close_val < pos["entry_debit_sh"] * 0.85:
-                exit_sh = max(0.01, close_val - 0.02)
-            elif pos["rem_calendar_days"] <= 10.0 and close_val <= pos["entry_debit_sh"] * 0.95:
-                exit_sh = max(0.01, close_val - 0.02)
-            elif pos["rem_calendar_days"] <= 2.0:
-                exit_sh = max(0.01, close_val - 0.02)
+            if close_only:
+                if use_option_sl and close_val <= sl_sh:
+                    exit_sh = max(0.01, close_val - slippage_sh)
+                elif close_val >= tp_sh:
+                    exit_sh = max(0.01, close_val - slippage_sh)
+                elif pos["rem_calendar_days"] <= roll_dte:
+                    exit_sh = max(0.01, close_val - slippage_sh)
+            else:
+                # Strict SL-before-TP when intraday SL is enabled; v5.2 default False (defined-risk spread IS the stop!)
+                if use_option_sl and adv_val <= sl_sh:
+                    exit_sh = max(0.01, min(sl_sh, close_val) - slippage_sh)
+                elif fav_val >= tp_sh:
+                    exit_sh = max(0.01, tp_sh - slippage_sh)
+                elif pos["rem_calendar_days"] <= roll_dte:
+                    exit_sh = max(0.01, close_val - slippage_sh)
 
             qty = int(pos.get("qty", 1))
             if exit_sh is not None:
-                proceeds = max(0.0, (exit_sh * 100.0 - 1.30) * qty)  # Deduct exit commission per contract
+                proceeds = max(0.0, (exit_sh * 100.0 - comm_side) * qty)
                 cash += proceeds
-                closed_spread_Count += 1
-                if proceeds > pos["debit_1c"]:
-                    spread_wins += 1
+                pnl = proceeds - pos["debit_1c"]
+                if pos["direction"] == "BULL":
+                    bull_pnl += pnl
+                    bull_trades += 1
+                    if pnl > 0:
+                        bull_wins += 1
+                else:
+                    bear_pnl += pnl
+                    bear_trades += 1
+                    if pnl > 0:
+                        bear_wins += 1
             else:
                 still_open.append(pos)
                 active_mark_value += close_val * 100.0 * qty
@@ -538,116 +706,70 @@ def run_walkforward_barbell_backtest(
         open_spreads = still_open
         total_eq_before_entry = cash + active_mark_value
 
-        # 3) Calendar-anchored weekly mid-week deployment (Wednesday, or Thursday on holiday weeks)
-        # Avoids sliding-window `step_k % 5` phase drift across daily updates (strictly using t-1 data!)
+        # 3) Calendar-anchored weekly entry for this weekday cohort (t-1 close signals only)
         dt_ts = pd.Timestamp(dt)
         iso_cal = dt_ts.isocalendar()
-        cur_iso_week = (int(iso_cal[0]), int(iso_cal[1]))
-        is_rebal_day = (cur_iso_week != last_rebal_iso_week) and (dt_ts.weekday() >= 2)
-        if is_rebal_day:
-            last_rebal_iso_week = cur_iso_week
-        if is_rebal_day and len(open_spreads) < max_spreads:
+        cur_wk = (int(iso_cal[0]), int(iso_cal[1]))
+        is_rebal = (cur_wk != last_rebal_wk) and (dt_ts.weekday() >= rebal_weekday)
+        if is_rebal:
+            last_rebal_wk = cur_wk
+
+        if is_rebal and len(open_spreads) < max_spreads and idx in daily_signals:
             max_opt_dollars = total_eq_before_entry * opt_budget_frac
             avail_opt_dollars = max_opt_dollars - active_mark_value
             per_ticket_cap = min(240.0, max(120.0, total_eq_before_entry * 0.032))
 
             if avail_opt_dollars >= 95.0:
-                m_us = spy_log_ret.iloc[prev_idx - 251 : prev_idx + 1]
-                s_win_all = log_ret_mat.iloc[prev_idx - 251 : prev_idx + 1]
-                m_var = float(m_us.var())
+                bull_pool, bear_pool, corr_win = daily_signals[idx]
+                held_syms = {p["symbol"] for p in open_spreads}
+                bull_avail = [(sc, s) for sc, s in bull_pool if s not in held_syms]
+                bear_avail = [(sc, s) for sc, s in bear_pool if s not in held_syms]
 
-                if m_var > 1e-10 and len(m_us) >= 200:
-                    m_centered = m_us.values - m_us.values.mean()
-                    s_vals = s_win_all.values
-                    s_centered = s_vals - s_vals.mean(axis=0, keepdims=True)
-                    cov_vec = (s_centered * m_centered[:, None]).sum(axis=0) / max(1, len(m_us) - 1)
-                    betas = np.clip(cov_vec / m_var, -1.2, 2.5)
-                    eps_mat = s_vals - m_us.values[:, None] * betas[None, :]
-                    idio_std = np.maximum(eps_mat.std(axis=0), 1e-4)
+                if prev_reg == "RISK_ON":
+                    desired_plan = [("BULL", s) for _, s in bull_avail[:6]]
+                elif prev_reg == "RISK_OFF":
+                    desired_plan = [("BEAR", s) for _, s in bear_avail[:4]] + [("BULL", s) for _, s in bull_avail[:2]]
+                else:
+                    desired_plan = [("BULL", s) for _, s in bull_avail[:3]] + [("BEAR", s) for _, s in bear_avail[:3]]
 
-                    ir_12_1 = eps_mat[:-21, :].sum(axis=0) / (idio_std * math.sqrt(max(1, eps_mat.shape[0] - 21)))
-                    ir_6_1 = eps_mat[-126:-21, :].sum(axis=0) / (idio_std * math.sqrt(105.0))
-                    ir_3_0 = eps_mat[-63:, :].sum(axis=0) / (idio_std * math.sqrt(63.0))
-                    res_ir = pd.Series(0.45 * ir_12_1 + 0.35 * ir_6_1 + 0.20 * ir_3_0, index=s_win_all.columns)
-                    ir_z = (res_ir - float(res_ir.mean())) / max(float(res_ir.std()), 1e-6)
+                sec_counts: dict[str, int] = {}
+                for p in open_spreads:
+                    sec_counts[p["sector"]] = sec_counts.get(p["sector"], 0) + 1
 
-                    px_r = close_mat.iloc[prev_idx]
-                    m50_r = ma50_mat.iloc[prev_idx]
-                    m150_r = ma150_mat.iloc[prev_idx]
-                    m200_r = ma200_mat.iloc[prev_idx]
-                    yz_r = yz_mat.iloc[prev_idx]
-
-                    bull_pool: list[tuple[float, str]] = []
-                    bear_pool: list[tuple[float, str]] = []
-                    held_syms = {p["symbol"] for p in open_spreads}
-
-                    for sym in s_win_all.columns:
-                        if sym in held_syms:
-                            continue
-                        px = float(px_r[sym])
-                        m50 = float(m50_r[sym]) if pd.notna(m50_r[sym]) else 0.0
-                        m150 = float(m150_r[sym]) if pd.notna(m150_r[sym]) else 0.0
-                        m200 = float(m200_r[sym]) if pd.notna(m200_r[sym]) else 0.0
-                        if px <= 10.0 or m50 <= 0 or m200 <= 0:
-                            continue
-                        p50 = ((px - m50) / m50) * 100.0
-                        z = float(ir_z[sym])
-                        if px >= m200 * 0.98 and -2.5 <= p50 <= 14.5 and z >= 0.45:
-                            bull_pool.append((z + (0.25 if p50 <= 6.5 else 0.0), sym))
-                        elif px < m50 and (px < m200 or m50 < m150) and -22.0 <= p50 <= -1.0 and z <= -0.45:
-                            bear_pool.append((abs(z), sym))
-
-                    bull_pool.sort(reverse=True)
-                    bear_pool.sort(reverse=True)
-
-                    # Regime-driven directional slot quota:
-                    # - RISK_ON / NEUTRAL_CHOP: Focus 100% on Top-Quartile Residual-Alpha Bull Call Spreads
-                    # - RISK_OFF (SPY < MA200 + High Vol): Flip offensive firepower to Bear Put Spreads + Safe-Haven Bull Calls!
-                    if prev_reg == "RISK_ON":
-                        desired_plan = [("BULL", s) for _, s in bull_pool[:6]]
-                    elif prev_reg == "RISK_OFF":
-                        desired_plan = [("BEAR", s) for _, s in bear_pool[:4]] + [("BULL", s) for _, s in bull_pool[:2]]
-                    else:
-                        desired_plan = [("BULL", s) for _, s in bull_pool[:4]] + [("BEAR", s) for _, s in bear_pool[:1]]
-
-                    corr_win = ret_mat.iloc[max(0, prev_idx - 59) : prev_idx + 1].corr()
-                    sec_counts: dict[str, int] = {}
+                for direction, sym in desired_plan:
+                    if len(open_spreads) >= max_spreads or avail_opt_dollars < 90.0:
+                        break
+                    sec = sector_map.get(sym, "Other")
+                    if sec_counts.get(sec, 0) >= max_sec_spreads:
+                        continue
+                    too_corr = False
                     for p in open_spreads:
-                        sec_counts[p["sector"]] = sec_counts.get(p["sector"], 0) + 1
+                        if p["direction"] == direction and sym in corr_win.index and p["symbol"] in corr_win.columns:
+                            cv = corr_win.loc[sym, p["symbol"]]
+                            if pd.notna(cv) and float(cv) > max_corr:
+                                too_corr = True
+                                break
+                    if too_corr:
+                        continue
 
-                    for direction, sym in desired_plan:
-                        if len(open_spreads) >= max_spreads or avail_opt_dollars < 90.0:
-                            break
-                        sec = sector_map.get(sym, "Other")
-                        if sec_counts.get(sec, 0) >= max_sec_spreads:
-                            continue
-                        # Correlation check vs existing open spreads of the same direction
-                        too_corr = False
-                        for p in open_spreads:
-                            if p["direction"] == direction and sym in corr_win.index and p["symbol"] in corr_win.columns:
-                                cv = corr_win.loc[sym, p["symbol"]]
-                                if pd.notna(cv) and float(cv) > max_corr:
-                                    too_corr = True
-                                    break
-                        if too_corr:
-                            continue
-
-                        # Enter at start of day t (`prev_idx` close / day t open proxy) BEFORE day t's move!
-                        spot_entry = float(px_r[sym])
-                        yz_entry = float(yz_r[sym])
-                        ticket = _construct_synthetic_debit_ticket(
-                            sym, sec, spot_entry, yz_entry, direction, max_debit_usd=min(per_ticket_cap, avail_opt_dollars)
-                        )
-                        if ticket and ticket["debit_1c"] <= avail_opt_dollars and ticket["debit_1c"] <= cash * 0.25:
-                            cash -= ticket["debit_1c"]
-                            avail_opt_dollars -= ticket["debit_1c"]
-                            # Mark newly entered position at day t close!
-                            cur_s = float(close_mat.loc[dt, sym])
-                            cur_v = max(0.12, float(yz_mat.loc[dt, sym]) * 1.04)
-                            eod_val = _bs_vertical_debit_value(cur_s, ticket["k_long"], ticket["k_short"], 37.0 / 365.0, cur_v, direction)
-                            active_mark_value += eod_val * 100.0 * int(ticket.get("qty", 1))
-                            open_spreads.append(ticket)
-                            sec_counts[sec] = sec_counts.get(sec, 0) + 1
+                    spot_entry = float(close_mat.iloc[prev_idx][sym])
+                    yz_entry = float(yz_mat.iloc[prev_idx][sym])
+                    ticket = _construct_synthetic_debit_ticket(
+                        sym, sec, spot_entry, yz_entry, direction,
+                        max_debit_usd=min(per_ticket_cap, avail_opt_dollars),
+                        r=rf_annual, q=div_map.get(sym, 0.008),
+                        iv_mult=iv_mult, entry_slip_sh=slippage_sh,
+                        comm_side=comm_side, min_rr=min_rr,
+                    )
+                    if ticket and ticket["debit_1c"] <= avail_opt_dollars and ticket["debit_1c"] <= cash * 0.25:
+                        cash -= ticket["debit_1c"]
+                        avail_opt_dollars -= ticket["debit_1c"]
+                        cur_s = float(close_mat.loc[dt, sym])
+                        cur_v = max(0.12, min(0.85, float(yz_mat.loc[dt, sym]) * iv_mult))
+                        eod_val = _bs_vertical_debit_value(cur_s, ticket["k_long"], ticket["k_short"], 37.0 / 365.0, cur_v, direction, r=rf_annual, q=ticket["div_q"])
+                        active_mark_value += eod_val * 100.0
+                        open_spreads.append(ticket)
+                        sec_counts[sec] = sec_counts.get(sec, 0) + 1
 
         day_total_eq = cash + active_mark_value
         port_series.append(day_total_eq)
@@ -655,12 +777,69 @@ def run_walkforward_barbell_backtest(
         exp_series.append(round(active_mark_value / max(1.0, day_total_eq), 4))
         reg_series.append(prev_reg)
 
+    sim_dates = cal_dates[start_idx:]
     p_eq = pd.Series(port_series, index=sim_dates, dtype=float)
     b_eq = pd.Series(spy_series, index=sim_dates, dtype=float)
+    p_tot = ((float(p_eq.iloc[-1]) / initial_capital) - 1.0) * 100.0
+    b_tot = ((float(b_eq.iloc[-1]) / initial_capital) - 1.0) * 100.0
+    p_dd = float(((p_eq - p_eq.cummax()) / p_eq.cummax()).min()) * 100.0
+    p_ret = p_eq.pct_change().dropna()
+    p_sharpe = float(((p_ret.mean() - rf_daily) / max(p_ret.std(), 1e-8)) * math.sqrt(252.0))
+    total_trades = bull_trades + bear_trades
+    total_wins = bull_wins + bear_wins
+
+    return {
+        "weekday": WEEKDAY_NAMES[rebal_weekday],
+        "p_eq": p_eq,
+        "b_eq": b_eq,
+        "exp_series": exp_series,
+        "reg_series": reg_series,
+        "total_return_pct": round(p_tot, 2),
+        "spy_return_pct": round(b_tot, 2),
+        "max_dd_pct": round(p_dd, 2),
+        "sharpe": round(p_sharpe, 2),
+        "interest_usd": round(interest_usd, 2),
+        "bull_pnl_usd": round(bull_pnl, 2),
+        "bear_pnl_usd": round(bear_pnl, 2),
+        "bull_trades": bull_trades,
+        "bear_trades": bear_trades,
+        "bull_wins": bull_wins,
+        "bear_wins": bear_wins,
+        "total_trades": total_trades,
+        "total_wins": total_wins,
+    }
+
+
+def run_walkforward_barbell_backtest(
+    storage: QuantStorage,
+    watchlist: list[dict[str, str]],
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    """Runs a true 5-cohort (Mon-Fri) multi-phase walk-forward Barbell simulation + slippage & close-only stress matrix."""
+    uni = _prepare_barbell_universe(storage, watchlist, settings)
+    if not uni:
+        return {}
+
+    bt_cfg = settings["backtest"]
+    pf_cfg = settings.get("portfolio", {})
+    initial_capital = float(pf_cfg.get("reference_capital_usd", 8000.0))
+    rf_annual = float(bt_cfg.get("risk_free_rate_annual", 0.042))
+    rf_daily = rf_annual / 252.0
+    base_slip = float(bt_cfg.get("option_slippage_per_share", 0.04))
+
+    # 1) Primary 5-Cohort Multi-Phase Ensemble (Mon / Tue / Wed / Thu / Fri)
+    cohorts = [_simulate_single_cohort(uni, settings, wd, slippage_sh=base_slip, close_only=False) for wd in range(5)]
+    sim_dates = uni["cal_dates"][uni["start_idx"] :]
+
+    p_eq = sum(c["p_eq"] for c in cohorts) / 5.0
+    b_eq = cohorts[0]["b_eq"]
+    avg_exp_daily = np.mean([c["exp_series"] for c in cohorts], axis=0)
+    reg_series = cohorts[0]["reg_series"]
+
     p_ret = p_eq.pct_change().dropna()
     b_ret = b_eq.pct_change().dropna()
-
     years = max(len(p_eq) / 252.0, 1.0 / 252.0)
+
     p_tot = ((float(p_eq.iloc[-1]) / initial_capital) - 1.0) * 100.0
     b_tot = ((float(b_eq.iloc[-1]) / initial_capital) - 1.0) * 100.0
     p_cagr = (((float(p_eq.iloc[-1]) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0
@@ -668,7 +847,6 @@ def run_walkforward_barbell_backtest(
 
     p_vol = float(p_ret.std() * math.sqrt(252.0)) if len(p_ret) > 5 else 0.08
     b_vol = float(b_ret.std() * math.sqrt(252.0)) if len(b_ret) > 5 else 0.16
-
     p_sharpe = float(((p_ret.mean() - rf_daily) / max(p_ret.std(), 1e-8)) * math.sqrt(252.0))
     b_sharpe = float(((b_ret.mean() - rf_daily) / max(b_ret.std(), 1e-8)) * math.sqrt(252.0))
 
@@ -689,15 +867,50 @@ def run_walkforward_barbell_backtest(
     m_df = pd.DataFrame({"p": p_eq})
     m_df.index = pd.to_datetime(m_df.index)
     m_rets = m_df["p"].resample("ME").last().pct_change().dropna()
-    monthly_wr = round((float((m_rets > 0).sum()) / len(m_rets)) * 100.0, 1) if len(m_rets) > 0 else 70.0
+    monthly_wr = round((float((m_rets > 0).sum()) / len(m_rets)) * 100.0, 1) if len(m_rets) > 0 else 50.0
+
+    cohort_rets = {c["weekday"]: c["total_return_pct"] for c in cohorts}
+    cohort_vals = list(cohort_rets.values())
+    avg_trades = round(float(np.mean([c["total_trades"] for c in cohorts])))
+    avg_bull_tr = round(float(np.mean([c["bull_trades"] for c in cohorts])), 1)
+    avg_bear_tr = round(float(np.mean([c["bear_trades"] for c in cohorts])), 1)
+    avg_wins = sum(c["total_wins"] for c in cohorts)
+    tot_tr_all = sum(c["total_trades"] for c in cohorts)
+    bull_w_all = sum(c["bull_wins"] for c in cohorts)
+    bull_t_all = sum(c["bull_trades"] for c in cohorts)
+    bear_w_all = sum(c["bear_wins"] for c in cohorts)
+    bear_t_all = sum(c["bear_trades"] for c in cohorts)
+
+    # 2) Real Multi-Phase Stress Tests (5-cohort average per scenario!)
+    stress_tests: dict[str, dict[str, float]] = {}
+    for lbl, slp, co in (
+        ("slip_002", 0.02, False),
+        ("slip_004", 0.04, False),
+        ("slip_006", 0.06, False),
+        ("slip_010", 0.10, False),
+        ("close_only_004", 0.04, True),
+    ):
+        if abs(slp - base_slip) < 1e-6 and not co:
+            sc_cohorts = cohorts
+        else:
+            sc_cohorts = [_simulate_single_cohort(uni, settings, wd, slippage_sh=slp, close_only=co) for wd in range(5)]
+        sc_eq = sum(x["p_eq"] for x in sc_cohorts) / 5.0
+        sc_r = sc_eq.pct_change().dropna()
+        stress_tests[lbl] = {
+            "return_pct": round(((float(sc_eq.iloc[-1]) / initial_capital) - 1.0) * 100.0, 2),
+            "ending_equity": round(float(sc_eq.iloc[-1]), 2),
+            "sharpe": round(float(((sc_r.mean() - rf_daily) / max(sc_r.std(), 1e-8)) * math.sqrt(252.0)), 2),
+            "max_dd_pct": round(float(((sc_eq - sc_eq.cummax()) / sc_eq.cummax()).min()) * 100.0, 2),
+            "options_pnl_usd": round(float(np.mean([x["bull_pnl_usd"] + x["bear_pnl_usd"] for x in sc_cohorts])), 0),
+        }
 
     step = max(1, len(sim_dates) // 52)
     curve = [
         {
             "d": sim_dates[k],
-            "p": round(float(port_series[k]), 2),
-            "spy": round(float(spy_series[k]), 2),
-            "exp": round(float(exp_series[k]) * 100.0, 1),
+            "p": round(float(p_eq.iloc[k]), 2),
+            "spy": round(float(b_eq.iloc[k]), 2),
+            "exp": round(float(avg_exp_daily[k]) * 100.0, 1),
             "reg": reg_series[k],
         }
         for k in range(0, len(sim_dates), step)
@@ -706,18 +919,20 @@ def run_walkforward_barbell_backtest(
         curve.append(
             {
                 "d": sim_dates[-1],
-                "p": round(float(port_series[-1]), 2),
-                "spy": round(float(spy_series[-1]), 2),
-                "exp": round(float(exp_series[-1]) * 100.0, 1),
+                "p": round(float(p_eq.iloc[-1]), 2),
+                "spy": round(float(b_eq.iloc[-1]), 2),
+                "exp": round(float(avg_exp_daily[-1]) * 100.0, 1),
                 "reg": reg_series[-1],
             }
         )
 
     return {
-        "strategy_label": "75% 保本收息 + 25% 雙向買方期權價差槓鈴",
+        "strategy_label": "75%+ 保本收息 + <=25% 雙向貼價正偏度價差（5相位平均）",
+        "model_version": str(bt_cfg.get("strategy_version", "v5.2_barbell_multiphase_debit")),
         "start_date": sim_dates[0],
         "end_date": sim_dates[-1],
         "trading_days": len(sim_dates),
+        "baseline_slippage_sh": base_slip,
         "initial_capital": initial_capital,
         "ending_equity": round(float(p_eq.iloc[-1]), 2),
         "spy_ending_equity": round(float(b_eq.iloc[-1]), 2),
@@ -738,9 +953,22 @@ def run_walkforward_barbell_backtest(
         "beta_to_spy": round(beta, 2),
         "annualized_alpha_pct": round(jensen_alpha, 2),
         "monthly_win_rate_pct": monthly_wr,
-        "total_spreads_traded": closed_spread_Count,
-        "spread_win_rate_pct": round((spread_wins / max(1, closed_spread_Count)) * 100.0, 1),
-        "avg_exposure_pct": round(float(np.mean(exp_series)) * 100.0, 1),
+        "total_spreads_traded": int(avg_trades),
+        "spread_win_rate_pct": round((avg_wins / max(1, tot_tr_all)) * 100.0, 1),
+        "avg_exposure_pct": round(float(np.mean(avg_exp_daily)) * 100.0, 1),
+        "cohort_returns_pct": cohort_rets,
+        "min_cohort_return_pct": round(min(cohort_vals), 2),
+        "max_cohort_return_pct": round(max(cohort_vals), 2),
+        "median_cohort_return_pct": round(float(np.median(cohort_vals)), 2),
+        "cohort_dispersion_pp": round(max(cohort_vals) - min(cohort_vals), 2),
+        "avg_cash_interest_usd": round(float(np.mean([c["interest_usd"] for c in cohorts])), 0),
+        "avg_bull_pnl_usd": round(float(np.mean([c["bull_pnl_usd"] for c in cohorts])), 0),
+        "avg_bear_pnl_usd": round(float(np.mean([c["bear_pnl_usd"] for c in cohorts])), 0),
+        "avg_bull_trades": avg_bull_tr,
+        "avg_bear_trades": avg_bear_tr,
+        "bull_win_rate_pct": round((bull_w_all / max(1, bull_t_all)) * 100.0, 1),
+        "bear_win_rate_pct": round((bear_w_all / max(1, bear_t_all)) * 100.0, 1),
+        "stress_tests": stress_tests,
         "curve": curve,
     }
 
@@ -750,10 +978,9 @@ def build_live_barbell_portfolio(
     settings: dict[str, Any],
     run_date: str,
 ) -> dict[str, Any]:
-    """Selects today's optimal uncorrelated Barbell Debit Spread Basket (total debit <= 25% of $8,000 = $2,000,
-    leaving >= 75% = $6,000+ in safe cash!) from `options_income_<date>.json`.
-    """
+    """Selects today's optimal uncorrelated Barbell Debit Spread Basket (holds extra cash if fewer qualify!)."""
     pf_cfg = settings.get("portfolio", {})
+    opt_cfg = settings.get("options", {})
     ref_cap = float(pf_cfg.get("reference_capital_usd", 8000.0))
     opt_budget_pct = float(pf_cfg.get("active_options_budget_pct", 25.0))
     max_opt_usd = ref_cap * (opt_budget_pct / 100.0)
@@ -761,6 +988,7 @@ def build_live_barbell_portfolio(
     max_debit_ticket = float(pf_cfg.get("max_debit_per_spread_usd", 240.0))
     max_sec_spreads = int(pf_cfg.get("max_sector_spreads", 2))
     max_corr = float(pf_cfg.get("max_pairwise_corr", 0.78))
+    max_basket_sp = float(opt_cfg.get("tier1_max_spread_pct", 5.0)) + 1.0
 
     regime = evaluate_live_macro_regime(storage)
     us_reg = regime["us_regime"]
@@ -781,26 +1009,31 @@ def build_live_barbell_portfolio(
             "allocations": [],
         }
 
-    # Filter eligible +EV, non-earnings, budget-compliant debit spreads (v5.1: strict directional alignment — NEVER flip a BEAR_SHORT stock into a Bull Call or vice versa!)
+    # Strict v5.2 basket gate: live NBBO, tight spread, strict directional alignment, positive empirical EV & bounded blended EV!
     eligible = [
         o for o in opt_raw
         if o.get("tier") in ("TIER_1", "TIER_2")
-        and (
-            (o.get("primary_payoff_type") == "DEBIT_BULL" and (o.get("inst_action") == "BULL_ALPHA" or (bool(o.get("is_etf")) and float(o.get("alpha_percentile", 50)) >= 55.0)))
-            or (o.get("primary_payoff_type") == "DEBIT_BEAR" and (o.get("inst_action") == "BEAR_SHORT" or (bool(o.get("is_etf")) and float(o.get("alpha_percentile", 50)) <= 48.0)))
-        )
+        and bool(o.get("dir_aligned", False))
+        and o.get("quote_source", "live_nbbo") == "live_nbbo"
+        and float(o.get("primary_spread_pct", 99.0)) <= max_basket_sp
         and not o.get("earnings_before_exp", False)
-        and float(o.get("primary_ev_1c", 0)) > 0
-        and float(o.get("primary_capital_1c", 9999)) <= max_debit_ticket
-        and float(o.get("primary_rr_ratio", 0)) >= 1.20
+        and float(o.get("primary_emp_ev_1c", o.get("primary_ev_1c", -999.0))) > 0
+        and float(o.get("primary_ev_1c", -999.0)) >= float(opt_cfg.get("min_ev_tier1_usd", -2.0))
+        and float(o.get("primary_capital_1c", 9999.0)) <= max_debit_ticket
+        and float(o.get("primary_rr_ratio", 0.0)) >= 1.20
     ]
 
-    bull_opts = sorted([o for o in eligible if o.get("primary_payoff_type") == "DEBIT_BULL"], key=lambda x: (- (1 if x["tier"] == "TIER_1" else 0), -x["primary_ev_1c"]))
-    bear_opts = sorted([o for o in eligible if o.get("primary_payoff_type") == "DEBIT_BEAR"], key=lambda x: (- (1 if x["tier"] == "TIER_1" else 0), -x["primary_ev_1c"]))
+    bull_opts = sorted(
+        [o for o in eligible if o.get("primary_payoff_type") == "DEBIT_BULL"],
+        key=lambda x: (-(1 if x["tier"] == "TIER_1" else 0), -float(x["primary_ev_1c"])),
+    )
+    bear_opts = sorted(
+        [o for o in eligible if o.get("primary_payoff_type") == "DEBIT_BEAR"],
+        key=lambda x: (-(1 if x["tier"] == "TIER_1" else 0), -float(x["primary_ev_1c"])),
+    )
 
-    # Regime-balanced ordering
     if us_reg == "RISK_OFF":
-        ordered_pool = bear_opts[:6] + bull_opts[:3] + bear_opts[6:]
+        ordered_pool = bear_opts[:4] + bull_opts[:2] + bear_opts[4:] + bull_opts[2:]
     elif us_reg == "RISK_ON":
         ordered_pool = bull_opts[:6] + bear_opts[:2] + bull_opts[6:]
     else:
@@ -811,7 +1044,6 @@ def build_live_barbell_portfolio(
             if k < len(bear_opts):
                 ordered_pool.append(bear_opts[k])
 
-    # Load 60-day returns for correlation deduplication
     ret_cols: dict[str, pd.Series] = {}
     for o in ordered_pool:
         sym = o["symbol"]
@@ -879,6 +1111,10 @@ def build_live_barbell_portfolio(
                 "max_profit_usd": round(float(o["primary_credit_1c"]), 0),
                 "reward_risk_ratio": o["primary_rr_ratio"],
                 "net_ev_usd": o["primary_ev_1c"],
+                "rn_ev_usd": o.get("primary_rn_ev_1c", 0.0),
+                "emp_ev_usd": o.get("primary_emp_ev_1c", 0.0),
+                "db_win_rate": o.get("primary_emp_touch_pop", 0.0),
+                "spread_pct": o.get("primary_spread_pct", 0.0),
                 "weight_pct": w_pct,
                 "alpha_percentile": o["alpha_percentile"],
             }
@@ -935,7 +1171,7 @@ def run_batch_backtest(
 
     payload = {
         "run_date": date_str,
-        "model_version": "v5_barbell_bidirectional_debit",
+        "model_version": str(settings["backtest"].get("strategy_version", "v5.2_barbell_multiphase_debit")),
         "count": len(results),
         "errors": errors,
         "portfolio_summary": portfolio_summary,
@@ -947,7 +1183,7 @@ def run_batch_backtest(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stage 3 v5: Walk-Forward $8k Barbell Debit Spread Backtester.")
+    parser = argparse.ArgumentParser(description="Stage 3 v5.2: Multi-Phase Walk-Forward $8k Barbell Backtester.")
     parser.add_argument("--config", type=str, default=None)
     parser.add_argument("--symbols", nargs="*", default=None)
     parser.add_argument("--all-watchlist", action="store_true")
@@ -966,7 +1202,7 @@ def main() -> None:
             {
                 "run_date": date_str,
                 "symbols_backtested": summary["count"],
-                "barbell_2y_vs_spy": {k: v for k, v in pf.items() if k != "curve"},
+                "barbell_2y_multiphase_vs_spy": {k: v for k, v in pf.items() if k != "curve"},
                 "live_barbell_spreads": len(tp.get("allocations", [])),
                 "live_cash_pct": tp.get("cash_reserve_pct"),
                 "live_debit_usd": tp.get("invested_debit_usd"),

@@ -1,7 +1,7 @@
-"""Automated Corporate Event & Quantitative Risk Radar Generator (v4):
+"""Automated Corporate Event & Quantitative Risk Radar Generator (v5.2):
 Deterministically synthesizes live upcoming Earnings Dates, Ex-Dividend Dates, Macro Regime warnings,
-and top quantitative Alpha / Overextension / Oversold events across all 70 stocks so daily cloud & local
-runs NEVER suffer from stale manual countdowns.
+and top quantitative Alpha / Overextension warnings across the 72 US equities & ETFs so daily cloud &
+local runs NEVER suffer from stale manual countdowns or legacy HK/short-premium text.
 """
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
     sc_df = safe_read_csv(resolve_path(settings, "screening_dir") / f"screening_full_{date_str}.csv", logger=LOG)
     sc_map = {str(r["symbol"]): r.to_dict() for _, r in sc_df.iterrows()} if not sc_df.empty else {}
 
+    max_overext = float(settings.get("screening", {}).get("max_overextension_above_ma50_pct", 10.0))
     regime = evaluate_live_macro_regime(storage)
     events: list[tuple[int, dict[str, Any]]] = []
 
@@ -51,8 +52,8 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                 "ex_dividend_date": None,
                 "dividend_amount": f"VIX {regime['vix']} · 10Y美債 {regime['tnx_yield']}%",
                 "major_news": [
-                    f"美股政權：{regime['regime_label_zh']}（建議總風險敞口上限 {regime['target_exposure_pct']}%，目標組合波幅 {regime['target_vol_pct']}%）",
-                    f"基準表現：SPY 距 MA50 {regime['spy_vs_ma50_pct']:+.2f}% / 距 MA200 {regime['spy_vs_ma200_pct']:+.2f}% · QQQ 距 MA50 {regime['qqq_vs_ma50_pct']:+.2f}% · 盈富(2800.HK) 距 MA50 {regime['hk_vs_ma50_pct']:+.2f}%",
+                    f"美股政權：{regime['regime_label_zh']}（建議期權預算上限 {regime['target_exposure_pct']}%，目標組合波幅 {regime['target_vol_pct']}%）",
+                    f"基準表現：SPY 距 MA50 {regime['spy_vs_ma50_pct']:+.2f}% / 距 MA200 {regime['spy_vs_ma200_pct']:+.2f}% · QQQ 距 MA50 {regime['qqq_vs_ma50_pct']:+.2f}% · VIX20日比 {regime['vix_ratio20']:.2f}x",
                     regime["playbook_zh"],
                 ],
                 "risk_flags": [
@@ -60,7 +61,7 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                     f"vix_{regime['vix']}",
                 ],
                 "summary": regime["playbook_zh"],
-                "sources": ["CBOE VIX", "NYSE/HKEX Benchmark Engine"],
+                "sources": ["CBOE VIX", "NYSE/Nasdaq Benchmark Engine v5.2"],
             },
         )
     )
@@ -68,13 +69,17 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
     if not funda_df.empty:
         for _, f in funda_df.iterrows():
             sym = str(f.get("symbol", ""))
-            if not sym or str(f.get("market", "")).upper() == "BENCHMARK":
+            if not sym or str(f.get("market", "")).upper() != "US":
                 continue
             sc = sc_map.get(sym, {})
-            earn_str = str(f.get("next_earnings_date"))[:10] if pd.notna(f.get("next_earnings_date")) else None
+            if not sc:
+                continue
+            is_etf = bool(sc.get("is_etf", False))
+            earn_str = None if is_etf else (str(f.get("next_earnings_date"))[:10] if pd.notna(f.get("next_earnings_date")) else None)
             ex_str = str(f.get("ex_dividend_date"))[:10] if pd.notna(f.get("ex_dividend_date")) else None
             div_y = float(f.get("dividend_yield")) if pd.notna(f.get("dividend_yield")) else None
-            div_txt = f"股息率 {div_y * 100:.2f}%" if (div_y is not None and div_y < 0.25) else (f"股息率 {div_y:.2f}%" if div_y else "無派息/待定")
+            # yfinance `dividendYield` is already in percentage points (e.g. 0.20 = 0.20%, 2.43 = 2.43%)
+            div_txt = f"股息率 {div_y:.2f}%" if (div_y is not None and div_y > 0) else "無派息/待定"
 
             days_to_earn = None
             if earn_str and len(earn_str) == 10 and earn_str != "None":
@@ -99,9 +104,9 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                 embargo = days_to_earn <= 5
                 flags = ["earnings_embargo_5d", "high_event_volatility"] if embargo else [f"earnings_in_{days_to_earn}d"]
                 headline = (
-                    f"【業績禁入期・倒數 {days_to_earn} 日】將於 {earn_str} 公布業績！機構風控已自動凍結新開正股與短倉期權。"
+                    f"【業績禁入期・倒數 {days_to_earn} 日】將於 {earn_str} 公布業績！v5.2 風控已自動凍結新開期權價差。"
                     if embargo
-                    else f"【業績預警・倒數 {days_to_earn} 日】預計於 {earn_str} 公布業績，賣方期權須避開跨越該日期的合約。"
+                    else f"【業績預警・倒數 {days_to_earn} 日】預計於 {earn_str} 公布業績，正偏度買方價差（Bull Call / Bear Put）須避開跨越該日期的合約。"
                 )
                 events.append(
                     (
@@ -166,11 +171,11 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                             ],
                             "risk_flags": ["top_decile_alpha_long"],
                             "summary": f"橫截面 Alpha 分位 {alpha_pct:.0f}/99，兼具獨立超額殘差動能與高盈利質量。",
-                            "sources": ["Cross-Sectional Factor Engine v4"],
+                            "sources": ["Cross-Sectional Factor Engine v5.2"],
                         },
                     )
                 )
-            elif p50 > 16.0:
+            elif p50 > max_overext:
                 events.append(
                     (
                         5,
@@ -181,11 +186,11 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                             "ex_dividend_date": ex_str,
                             "dividend_amount": div_txt,
                             "major_news": [
-                                f"【超買過熱禁追警告】現價拋離 MA50 達 {p50:+.1f}%（超過機構 +16% 追高紅線），均值回歸風險極高，已自動剔除新開多倉。",
+                                f"【超買過熱禁追警告】現價拋離 MA50 達 {p50:+.1f}%（超過 v5.2 +{max_overext:.0f}% 追高紅線），均值回歸風險極高，已自動剔除新開 Bull Call。",
                             ],
                             "risk_flags": ["overextended_ban_chase"],
                             "summary": f"拋離 MA50 {p50:+.1f}% 觸發超買風控紅線，嚴禁高位追入，宜待回調收斂。",
-                            "sources": ["Risk Control Engine v4"],
+                            "sources": ["Risk Control Engine v5.2"],
                         },
                     )
                 )

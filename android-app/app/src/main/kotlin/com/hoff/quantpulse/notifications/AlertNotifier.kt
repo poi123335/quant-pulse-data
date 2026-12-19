@@ -22,10 +22,10 @@ object AlertNotifier {
   fun ensureChannel(context: Context) {
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "每日開市前選股與業績防雷",
+      "每日美股槓鈴正偏度速報",
       NotificationManager.IMPORTANCE_HIGH,
     ).apply {
-      description = "推送每日新晉達標股、期權收金重點及迫近業績地雷提醒"
+      description = "推送宏觀政權轉燈、Bull Call / Bear Put 槓鈴籃子及業績防雷提醒"
     }
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.createNotificationChannel(channel)
@@ -41,15 +41,14 @@ object AlertNotifier {
       if (!granted) return false
     }
 
-    val topPreview = summary.passedSymbols.take(6).joinToString(", ")
     val titlePrefix = if (isManualTest) "[測試] " else ""
-    val title = "${titlePrefix}QuantPulse 盤前速報 (${summary.runDate}) · ${summary.passedSymbols.size} 隻達標"
+    val title = "${titlePrefix}QuantPulse v5.2 (${summary.runDate}) · ${summary.regimeShort} | T1:${summary.tier1Count}"
 
     val lines = buildList {
-      if (summary.newPassedSymbols.isNotEmpty()) {
-        add("新晉達標：${summary.newPassedSymbols.joinToString(", ")}")
+      add("多頭買升 ${summary.bullSymbols.size} 隻 / 空頭買跌 ${summary.bearSymbols.size} 隻")
+      if (summary.basketSymbols.isNotEmpty()) {
+        add("槓鈴籃子：${summary.basketSymbols.take(6).joinToString(" · ")}")
       }
-      add("重點達標股 ($topPreview${if (summary.passedSymbols.size > 6) "..." else ""})")
       if (summary.earningsWarnings.isNotEmpty()) {
         add("⚠️ " + summary.earningsWarnings.take(2).joinToString("｜"))
       }
@@ -69,7 +68,7 @@ object AlertNotifier {
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle(title)
-      .setContentText(lines.firstOrNull() ?: "點擊查看最新選股與期權收金策略")
+      .setContentText(lines.firstOrNull() ?: "點擊查看 v5.2 槓鈴正偏度價差（Bull Call / Bear Put）")
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
