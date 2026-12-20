@@ -988,7 +988,7 @@ def build_live_barbell_portfolio(
     max_debit_ticket = float(pf_cfg.get("max_debit_per_spread_usd", 240.0))
     max_sec_spreads = int(pf_cfg.get("max_sector_spreads", 2))
     max_corr = float(pf_cfg.get("max_pairwise_corr", 0.78))
-    max_basket_sp = float(opt_cfg.get("tier1_max_spread_pct", 5.0)) + 1.0
+    max_basket_sp = float(opt_cfg.get("tier1_max_spread_pct", 5.0))
 
     regime = evaluate_live_macro_regime(storage)
     us_reg = regime["us_regime"]
@@ -1009,10 +1009,10 @@ def build_live_barbell_portfolio(
             "allocations": [],
         }
 
-    # Strict v5.2 basket gate: live NBBO, tight spread, strict directional alignment, positive empirical EV & bounded blended EV!
+    # Strict v5.2 basket gate: TIER_1 ONLY, live NBBO, tight <=5% spread, strict directional alignment, positive empirical EV & bounded blended EV!
     eligible = [
         o for o in opt_raw
-        if o.get("tier") in ("TIER_1", "TIER_2")
+        if o.get("tier") == "TIER_1"
         and bool(o.get("dir_aligned", False))
         and o.get("quote_source", "live_nbbo") == "live_nbbo"
         and float(o.get("primary_spread_pct", 99.0)) <= max_basket_sp

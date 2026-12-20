@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.backtest.engine import run_batch_backtest
+from src.backtest.engine import build_live_barbell_portfolio, run_batch_backtest
 from src.collectors.auto_catalysts import build_auto_catalysts
 from src.config_loader import load_settings
 from src.dashboard.build_dashboard import export_dashboard
@@ -287,7 +287,47 @@ def verify_pipeline_e2e_v52() -> None:
         lead1_cat = next((c for c in cats if c["symbol"] == "LEAD1"), None)
         assert lead1_cat and lead1_cat["dividend_amount"] == "股息率 0.20%", f"Dividend bug: {lead1_cat}"
 
-        # 4) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings
+        # 4) Strict TIER_1-only basket guard: TIER_2 aligned candidate (e.g. 5.5% spread) MUST NOT enter target_portfolio!
+        opt_dir = tmp_path / "data" / "options"
+        opt_dir.mkdir(parents=True, exist_ok=True)
+        (opt_dir / "options_income_2026-12-18.json").write_text(
+            json.dumps(
+                {
+                    "results": [
+                        {
+                            "symbol": "COST", "name": "Costco", "sector": "Consumer Staples", "tier": "TIER_2",
+                            "dir_aligned": True, "quote_source": "live_nbbo", "primary_spread_pct": 5.5,
+                            "earnings_before_exp": False, "primary_emp_ev_1c": 9.3, "primary_ev_1c": -0.8,
+                            "primary_capital_1c": 213.0, "primary_rr_ratio": 1.34, "primary_payoff_type": "DEBIT_BULL",
+                            "rec_strategy": "Bull Call Debit Spread", "primary_legs": "BUY $1060C / SELL $1065C",
+                            "expiry": "2027-01-15", "dte": 28, "roll_exit_date": "2027-01-01",
+                            "spot": 1041.0, "primary_long_strike": 1060.0, "primary_short_strike": 1065.0,
+                            "primary_opt_type": "CALL", "primary_debit_sh": 2.12, "primary_gtc_tp_sh": 3.5,
+                            "primary_gtc_sl_sh": 1.27, "primary_sl_1c": 88.0, "primary_credit_1c": 287.0, "primary_emp_touch_pop": 54.5,
+                            "primary_rn_ev_1c": -10.9, "alpha_percentile": 88.1,
+                        },
+                        {
+                            "symbol": "LEAD1", "name": "Strong Leader 1", "sector": "Technology", "tier": "TIER_1",
+                            "dir_aligned": True, "quote_source": "live_nbbo", "primary_spread_pct": 3.2,
+                            "earnings_before_exp": False, "primary_emp_ev_1c": 14.0, "primary_ev_1c": 8.0,
+                            "primary_capital_1c": 200.0, "primary_rr_ratio": 1.50, "primary_payoff_type": "DEBIT_BULL",
+                            "rec_strategy": "Bull Call Debit Spread", "primary_legs": "BUY $180C / SELL $185C",
+                            "expiry": "2027-01-15", "dte": 28, "roll_exit_date": "2027-01-01",
+                            "spot": 180.0, "primary_long_strike": 180.0, "primary_short_strike": 185.0,
+                            "primary_opt_type": "CALL", "primary_debit_sh": 2.00, "primary_gtc_tp_sh": 3.30,
+                            "primary_gtc_sl_sh": 1.20, "primary_sl_1c": 80.0, "primary_credit_1c": 300.0, "primary_emp_touch_pop": 58.0,
+                            "primary_rn_ev_1c": 2.0, "alpha_percentile": 91.0,
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        t1_port = build_live_barbell_portfolio(storage, settings, "2026-12-18")
+        picked_syms = [a["symbol"] for a in t1_port["allocations"]]
+        assert picked_syms == ["LEAD1"], f"Expected strictly TIER_1 ['LEAD1'], got {picked_syms}"
+
+        # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
         assert "v5.2" in html_txt
