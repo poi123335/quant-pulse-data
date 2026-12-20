@@ -66,12 +66,12 @@ class QuantJsBridge(private val jsonProvider: () -> String) {
 }
 
 private val InstitutionalDarkScheme = darkColorScheme(
-  primary = Color(0xFF3B82F6),
+  primary = Color(0xFF818CF8),
   onPrimary = Color.White,
-  surface = Color(0xFF0F172A),
-  background = Color(0xFF0B1120),
-  onSurface = Color(0xFFF3F4F6),
-  onBackground = Color(0xFFF3F4F6),
+  surface = Color(0xFF1E1B4B),
+  background = Color(0xFF1E1B4B),
+  onSurface = Color(0xFFFDF4FF),
+  onBackground = Color(0xFFFDF4FF),
 )
 
 class MainActivity : ComponentActivity() {
@@ -132,22 +132,22 @@ fun QuantPulseAppScreen(repo: DataRepository) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color(0xFF0B1120))
+      .background(Color(0xFF1E1B4B))
       .padding(top = statusPadding.calculateTopPadding(), bottom = navPadding.calculateBottomPadding()),
   ) {
-    // Native Institutional Header Bar
+    // Native Header Bar
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .background(Color(0xFF111827))
+        .background(Color(0xFF2E1065))
         .padding(horizontal = 12.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
-          text = "QuantPulse v5.2 · 美股槓鈴",
-          color = Color(0xFFF9FAFB),
+          text = "QuantPulse ✨ 美股槓鈴",
+          color = Color(0xFFFDF4FF),
           fontSize = 15.sp,
           fontWeight = FontWeight.Bold,
         )
@@ -157,7 +157,7 @@ fun QuantPulseAppScreen(repo: DataRepository) {
         } ?: "載入中..."
         Text(
           text = subText,
-          color = Color(0xFF9CA3AF),
+          color = Color(0xFFE9D5FF),
           fontSize = 11.sp,
         )
       }
@@ -187,9 +187,9 @@ fun QuantPulseAppScreen(repo: DataRepository) {
           },
         ) {
           if (isSyncing) {
-            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFF3B82F6))
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFFF472B6))
           } else {
-            Text("同步", fontSize = 12.sp, color = Color(0xFF60A5FA))
+            Text("同步", fontSize = 12.sp, color = Color(0xFFF9A8D4))
           }
         }
 
@@ -207,7 +207,7 @@ fun QuantPulseAppScreen(repo: DataRepository) {
         }
 
         TextButton(onClick = { showSettings = true }) {
-          Text("設定", fontSize = 12.sp, color = Color(0xFFD1D5DB))
+          Text("設定", fontSize = 12.sp, color = Color(0xFFDDD6FE))
         }
       }
     }
@@ -218,7 +218,7 @@ fun QuantPulseAppScreen(repo: DataRepository) {
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
           WebView(ctx).apply {
-            setBackgroundColor(android.graphics.Color.parseColor("#0B1120"))
+            setBackgroundColor(android.graphics.Color.parseColor("#FDF8FF"))
             settings.apply {
               javaScriptEnabled = true
               domStorageEnabled = true

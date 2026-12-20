@@ -1,15 +1,21 @@
-"""Institutional US Barbell Asymmetric Debit Spread Workstation Generator (v5):
-Builds self-contained desktop HTML (`reports/dashboard_latest.html`), mobile JSON (`reports/dashboard_data_latest.json`),
-and Android WebView UI (`android-app/app/src/main/assets/mobile_dashboard.html`) featuring:
-- $8,000 Small-Account Barbell Engine (75% Safe Cash Floor + 25% Bidirectional Bull Call / Bear Put Debit Spreads)
-- 100% Positive-Skew Options Studio (Max Profit > Max Loss, GTC TP/SL Bracket Prices, 14-DTE Roll Dates)
-- Persistent 1-Tap Position Tracker (`localStorage`) with automatic Daily Sync Exit / Stop / 14-DTE Roll Alerts!
+"""QuantPulse v5.2 Colorful & Simplified US Barbell Dashboard Generator (with Anime Guide Crew):
+Builds self-contained desktop HTML (`reports/dashboard_latest.html`, base64-embedded WebP artwork),
+mobile JSON (`reports/dashboard_data_latest.json` — identical schema for GitHub & Android sync),
+and lightweight Android WebView UI (`android-app/app/src/main/assets/mobile_dashboard.html`).
+
+Design principles:
+- Only 3 clean, colorful tabs: `今日行動` (default), `更多候選`, `成績單` (with 3-guide anime crew intro!).
+- Keeps ONLY essential trading numbers front-and-center; hides advanced 5-cohort / slippage stress
+  diagnostics inside a collapsible `<details>` block so nothing feels cluttered.
+- Zero changes to quantitative strategy math or `dashboard_data_latest.json` API schema.
+- Preserves `localStorage` position tracker key (`quantpulse_v5_barbell_positions`) + JSON backup export/import.
 """
 from __future__ import annotations
 
 import argparse
-import json
+import base64
 from datetime import datetime
+import json
 from pathlib import Path
 import sys
 
@@ -24,34 +30,297 @@ from src.regime.macro_regime import evaluate_live_macro_regime
 from src.storage.db import QuantStorage
 from src.utils.resilience import atomic_write_text, get_logger, safe_read_csv, safe_read_json
 
-LOG = get_logger("dashboard.v5_barbell")
+LOG = get_logger("dashboard.v5_colorful")
+ASSETS_IMG_DIR = Path(__file__).resolve().parent / "assets"
 
 
-MOBILE_DARK_STYLE = """  <style>
-    :root {
-      --background: #0b1120;
-      --card: #111827;
-      --card-border: #1f2937;
-      --border: #1f2937;
-      --foreground: #f3f4f6;
-      --muted-foreground: #9ca3af;
-      --primary: #3b82f6;
-      --primary-foreground: #ffffff;
-      --secondary: #1f2937;
-      --secondary-foreground: #e5e7eb;
-      --success: #10b981;
-      --warning: #f59e0b;
-      --error: #ef4444;
-      --chart-1: #3b82f6;
-      --chart-2: #f59e0b;
-      --chart-3: #a855f7;
-      --chart-4: #06b6d4;
+def _load_desktop_img_map() -> dict[str, str]:
+    out = {}
+    for key in ("hero_guide", "bull_guide", "balance_guide", "bear_guide"):
+        p = ASSETS_IMG_DIR / f"{key}.webp"
+        if p.exists():
+            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+            out[key] = f"data:image/webp;base64,{b64}"
+        else:
+            out[key] = ""
+    return out
+
+
+MOBILE_IMG_MAP = {
+    "hero_guide": "img/hero_guide.webp",
+    "bull_guide": "img/bull_guide.webp",
+    "balance_guide": "img/balance_guide.webp",
+    "bear_guide": "img/bear_guide.webp",
+}
+
+
+COLORFUL_CSS = """  <style>
+    :root, body.theme-light {
+      --bg-page: linear-gradient(135deg, #f6f3ff 0%, #eff8ff 48%, #fff4f8 100%);
+      --surface: rgba(255, 255, 255, 0.90);
+      --surface-solid: #ffffff;
+      --surface-soft: #f5f3ff;
+      --line: rgba(124, 58, 237, 0.14);
+      --ink: #1e1b4b;
+      --ink-muted: #5b587a;
+      --accent: #7c3aed;
+      --accent-2: #ec4899;
+      --mint: #059669;
+      --mint-bg: #ecfdf5;
+      --mint-grad: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+      --sky-grad: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
+      --sakura-grad: linear-gradient(135deg, #f472b6 0%, #fb923c 100%);
+      --bear: #e11d48;
+      --bear-bg: #fff1f2;
+      --warn: #d97706;
+      --warn-bg: #fffbeb;
+      --hero-overlay: linear-gradient(90deg, rgba(255,255,255,0.92) 0%, rgba(255,248,252,0.82) 48%, rgba(255,255,255,0.10) 100%);
+      --shadow: 0 10px 28px -10px rgba(99, 102, 241, 0.22);
     }
+    body.theme-dark {
+      --bg-page: linear-gradient(135deg, #11102a 0%, #17153b 50%, #241634 100%);
+      --surface: rgba(29, 27, 64, 0.88);
+      --surface-solid: #1e1b4b;
+      --surface-soft: #272357;
+      --line: rgba(167, 139, 250, 0.22);
+      --ink: #f8fafc;
+      --ink-muted: #c4b5fd;
+      --accent: #a78bfa;
+      --accent-2: #f472b6;
+      --mint: #34d399;
+      --mint-bg: rgba(16, 185, 129, 0.16);
+      --mint-grad: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+      --sky-grad: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
+      --sakura-grad: linear-gradient(135deg, #ec4899 0%, #f59e0b 100%);
+      --bear: #fb7185;
+      --bear-bg: rgba(244, 63, 94, 0.16);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.16);
+      --hero-overlay: linear-gradient(90deg, rgba(17,16,42,0.92) 0%, rgba(28,23,60,0.78) 52%, rgba(17,16,42,0.08) 100%);
+      --shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+    }
+    * { box-sizing: border-box; }
     html, body {
-      background-color: #0b1120;
-      color: #f3f4f6;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: var(--bg-page);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
       -webkit-tap-highlight-color: transparent;
+    }
+    .app-wrap { max-width: 1120px; margin: 0 auto; padding: 14px 16px 36px; }
+    .glass-card {
+      background: var(--surface);
+      border: 1.5px solid var(--line);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(10px);
+    }
+    .hero-banner {
+      position: relative;
+      overflow: hidden;
+      border-radius: 24px;
+      min-height: 205px;
+      border: 2px solid var(--line);
+      box-shadow: var(--shadow);
+      background: #e9d5ff;
+      display: flex;
+      align-items: center;
+    }
+    .hero-bg-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: right 22%;
+      z-index: 0;
+    }
+    .hero-scrim {
+      position: absolute;
+      inset: 0;
+      background: var(--hero-overlay);
+      z-index: 1;
+    }
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      padding: 20px 22px;
+      max-width: 65%;
+    }
+    @media (max-width: 640px) {
+      .hero-banner { min-height: 215px; flex-direction: column; align-items: stretch; }
+      .hero-bg-img { object-position: 82% top; opacity: 0.45; }
+      .hero-content { max-width: 100%; padding: 16px; }
+    }
+    .grad-btn {
+      background: linear-gradient(135deg, #ec4899 0%, #8b5cf6 55%, #3b82f6 100%);
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 18px -6px rgba(139, 92, 246, 0.55);
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .grad-btn:hover { transform: translateY(-1px); opacity: 0.94; }
+    .pill-btn {
+      background: var(--surface-soft);
+      color: var(--ink);
+      border: 1.5px solid var(--line);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .pill-btn.active {
+      background: linear-gradient(135deg, #7c3aed, #ec4899);
+      color: #fff;
+      border-color: transparent;
+      box-shadow: 0 4px 12px -4px rgba(236, 72, 153, 0.5);
+    }
+    .kpi-tile {
+      border-radius: 20px;
+      padding: 16px 18px;
+      color: #ffffff;
+      box-shadow: 0 10px 24px -10px rgba(30, 27, 75, 0.35);
+    }
+    .kpi-mint { background: var(--mint-grad); }
+    .kpi-sky { background: var(--sky-grad); }
+    .kpi-sakura { background: var(--sakura-grad); }
+    .tab-bar {
+      display: flex;
+      gap: 8px;
+      padding: 6px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1.5px solid var(--line);
+      box-shadow: var(--shadow);
+      overflow-x: auto;
+    }
+    .tab-btn {
+      flex: 1;
+      white-space: nowrap;
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 9px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .tab-btn.active {
+      background: linear-gradient(135deg, #7c3aed 0%, #ec4899 100%);
+      color: #ffffff;
+      box-shadow: 0 6px 14px -6px rgba(124, 58, 237, 0.65);
+    }
+    .pick-card {
+      background: var(--surface-solid);
+      border: 1.5px solid var(--line);
+      border-radius: 20px;
+      padding: 15px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .avatar-ring {
+      width: 54px;
+      height: 54px;
+      border-radius: 999px;
+      object-fit: cover;
+      object-position: center top;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 4px 12px rgba(124, 58, 237, 0.25);
+      flex-shrink: 0;
+    }
+    .crew-card {
+      background: var(--surface-solid);
+      border: 1.5px solid var(--line);
+      border-radius: 20px;
+      padding: 14px;
+      text-align: center;
+      box-shadow: var(--shadow);
+    }
+    .crew-img {
+      width: 108px;
+      height: 108px;
+      border-radius: 22px;
+      object-fit: cover;
+      object-position: center top;
+      margin: 0 auto 10px;
+      border: 3px solid #ffffff;
+      box-shadow: 0 8px 20px -6px rgba(124, 58, 237, 0.35);
+      display: block;
+    }
+    .stat-mini {
+      background: var(--surface-soft);
+      border-radius: 14px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .badge-bull { background: var(--mint-bg); color: var(--mint); }
+    .badge-bear { background: var(--bear-bg); color: var(--bear); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+    .badge-soft { background: var(--surface-soft); color: var(--accent); }
+    .hidden { display: none !important; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 780px) {
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    details summary { cursor: pointer; list-style: none; font-weight: 700; font-size: 13px; color: var(--accent); }
+    details summary::-webkit-details-marker { display: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+    input[type="text"], input[type="number"] {
+      background: var(--surface-solid);
+      color: var(--ink);
+      border: 1.5px solid var(--line);
+      border-radius: 12px;
+      padding: 7px 11px;
+      font-size: 12px;
+      outline: none;
+    }
+    input[type="text"]:focus, input[type="number"]:focus { border-color: var(--accent); }
+    .step-bubble {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 13px;
+      border-radius: 16px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      font-size: 12px;
+    }
+    .step-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 12px;
+      flex-shrink: 0;
     }
   </style>"""
 
@@ -61,450 +330,281 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>美股全天候槓鈴正偏度期權工作台 v5.2｜__RUN_DATE__</title>
-  <script src="__TAILWIND_SRC__"></script>
+  <title>QuantPulse v5.2 · 彩繪簡明槓鈴工作台｜__RUN_DATE__</title>
 __EXTRA_HEAD__
 </head>
-<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-4 min-w-0">
+<body class="__DEFAULT_THEME__">
+  <div class="app-wrap" style="display:flex;flex-direction:column;gap:14px;">
 
-    <!-- Header -->
-    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[var(--border)]">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-2">
-          <h1 id="mainHeading" class="text-lg sm:text-2xl font-bold tracking-tight">美股全天候槓鈴正偏度期權工作台 v5.2</h1>
-          <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[var(--secondary)] text-[var(--primary)] border border-[var(--border)]">
-            __RUN_DATE__ · 100% 賺大過蝕 (R:R &ge; 1.2x)
-          </span>
-        </div>
-        <p id="subHeading" class="text-xs text-[var(--muted-foreground)] mt-1">
-          72隻全美股與零財報地雷ETF · 75%保本現金底盤 + 25%雙向買方價差 (Bull Call / Bear Put) · 免捱夜 GTC 止盈止蝕 + 14DTE 換月
-        </p>
+    <!-- Slim Top Bar -->
+    <header style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:20px;font-weight:900;background:linear-gradient(135deg,#7c3aed,#ec4899,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">QuantPulse</span>
+        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.2</span>
       </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <button id="headerPosBtn" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">
-          我的持倉監控 (<span id="headerPosCount">0</span>)
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button id="themeToggleBtn" class="pill-btn" title="切換亮彩／夜霓主題">☀️ 亮彩模式</button>
+        <button id="headerPosBtn" class="grad-btn" style="padding:7px 14px;font-size:12px;">
+          我的持倉 (<span id="headerPosCount">0</span>)
         </button>
       </div>
     </header>
 
-    <!-- Live Saved Position Exit / Roll Alert Strip (visible whenever user tracks positions) -->
-    <section id="posAlertBanner" class="hidden rounded-xl border p-3.5 space-y-2"></section>
+    <!-- Anime Hero Guide Banner (Pulse-chan) -->
+    <section class="hero-banner">
+      <img id="heroImg" class="hero-bg-img" alt="小脈動畫導航" />
+      <div class="hero-scrim"></div>
+      <div class="hero-content" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="heroRegimeBadge" class="badge badge-warn">載入中...</span>
+          <span id="heroMiniMarket" class="mono" style="font-size:12px;color:var(--ink-muted);font-weight:700;"></span>
+        </div>
+        <h1 id="mainHeading" style="margin:0;font-size:22px;font-weight:900;line-height:1.25;">嗨！小脈為你整理好今日重點 ✨</h1>
+        <p id="heroSpeech" style="margin:0;font-size:13px;line-height:1.55;color:var(--ink);font-weight:600;"></p>
+      </div>
+    </section>
 
-    <!-- Macro & Volatility Regime Banner -->
-    <section id="regimeBanner" class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5"></section>
+    <!-- Position Alert Toast (shown only when user has saved positions) -->
+    <section id="posAlertBanner" class="hidden glass-card" style="padding:12px 15px;font-size:12px;"></section>
 
-    <!-- KPI Strip -->
-    <section id="kpiStrip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"></section>
-
-    <!-- Tabs -->
-    <nav class="flex items-center gap-1.5 border-b border-[var(--border)] overflow-x-auto whitespace-nowrap pb-2" id="tabBar">
-      <button data-tab="barbell" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        今日槓鈴推薦籃 &amp; 我的持倉
-      </button>
-      <button data-tab="options" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        雙向正偏度期權室 (賺&gt;蝕)
-      </button>
-      <button data-tab="overview" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        $8k槓鈴2年淨值 / 走勢圖
-      </button>
-      <button data-tab="screener" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        72美股與ETF多空四因子榜
-      </button>
-      <button data-tab="catalysts" class="tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors">
-        自動財報禁入與宏觀雷達
-      </button>
+    <!-- 3 Clean Colorful Tabs -->
+    <nav class="tab-bar" id="tabBar">
+      <button data-tab="today" class="tab-btn active">🌸 今日行動</button>
+      <button data-tab="explore" class="tab-btn">🔎 更多候選</button>
+      <button data-tab="record" class="tab-btn">📊 成績單 &amp; 導航團</button>
     </nav>
 
-    <!-- TAB 1: Today's $8k Barbell Action Basket & 1-Tap Position Tracker -->
-    <section id="tab-barbell" class="tab-panel space-y-4">
-      <!-- MyTracked Positions Tracker Card -->
-      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
+    <!-- TAB 1: Today's Simple Action -->
+    <section id="tab-today" class="tab-panel" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- 3 Big Essential KPI Cards -->
+      <div id="kpiStrip" class="grid-3"></div>
+
+      <!-- Today's Picks -->
+      <div class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
-            <h2 class="text-sm font-bold">我的實戰期權持倉與每日平倉／14日換月警報</h2>
-            <p class="text-xs text-[var(--muted-foreground)] mt-0.5">在下方推薦籃或期權模擬器點「+ 記入持倉」，每晚按同步即自動檢查止盈、破位止蝕及 &le;14 DTE 換月提醒（本機永久保存）。</p>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">🎯 今日精選策略（只留必要數字）</h2>
+            <p id="targetPortSub" style="margin:3px 0 0;font-size:12px;color:var(--ink-muted);"></p>
           </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <button id="exportPosBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
-              匯出備份
-            </button>
-            <button id="importPosBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
-              匯入備份
-            </button>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px;">
+            <span style="color:var(--ink-muted);">本金 USD</span>
+            <input id="portCapInput" type="number" min="1000" step="500" value="8000" class="mono" style="width:88px;font-weight:700;" />
+          </div>
+        </div>
+        <div id="todayPicksGrid" class="grid-2"></div>
+      </div>
+
+      <!-- 3-Step Ultra-Simple Cheat Sheet -->
+      <div class="grid-3">
+        <div class="step-bubble">
+          <div class="step-num" style="background:linear-gradient(135deg,#3b82f6,#6366f1);">1</div>
+          <div><div style="font-weight:800;">開市限價買入</div><div style="color:var(--ink-muted);">最多只蝕開倉成本（~2.5% 本金）</div></div>
+        </div>
+        <div class="step-bubble">
+          <div class="step-num" style="background:linear-gradient(135deg,#10b981,#06b6d4);">2</div>
+          <div><div style="font-weight:800;">只掛 GTC +65% 止盈</div><div style="color:var(--ink-muted);">唔掛盤中止蝕，避免假跌穿掃損！</div></div>
+        </div>
+        <div class="step-bubble">
+          <div class="step-num" style="background:linear-gradient(135deg,#f472b6,#fb923c);">3</div>
+          <div><div style="font-weight:800;">剩 14 日換月</div><div style="color:var(--ink-muted);">未達標就平倉收返殘值～</div></div>
+        </div>
+      </div>
+
+      <!-- My Tracked Positions -->
+      <div id="positionsCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:15px;font-weight:800;">💼 我的持倉監控</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="exportPosBtn" class="pill-btn">匯出</button>
+            <button id="importPosBtn" class="pill-btn">匯入</button>
             <input id="importPosFile" type="file" accept=".json,application/json" class="hidden" />
-            <button id="clearClosedBtn" class="px-2.5 py-1 text-xs rounded-lg bg-[var(--secondary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-[var(--border)]">
-              清空全部紀錄
-            </button>
+            <button id="clearClosedBtn" class="pill-btn">清空</button>
           </div>
         </div>
-        <div id="myPositionsWrap" class="space-y-2 text-xs"></div>
-      </div>
-
-      <!-- Barbell Allocation Basket -->
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div class="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 class="text-sm font-bold">今日槓鈴最優去重期權籃（75%+ 保本現金 ＋ &le;25% 雙向正偏度價差）</h3>
-              <p id="targetPortSub" class="text-xs text-[var(--muted-foreground)] mt-0.5"></p>
-            </div>
-            <div class="flex items-center gap-2 text-xs">
-              <span class="text-[var(--muted-foreground)]">我的總本金 (USD):</span>
-              <input id="portCapInput" type="number" min="1000" step="500" value="8000"
-                class="w-24 px-2.5 py-1 font-mono rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]" />
-            </div>
-          </div>
-
-          <div class="overflow-x-auto">
-            <table class="w-full text-xs text-left border-collapse min-w-[720px]">
-              <thead>
-                <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th class="py-2 px-2">方向 / 標的</th>
-                  <th class="py-2 px-2">實盤合約與到期日</th>
-                  <th class="py-2 px-2 text-right">建議張數</th>
-                  <th class="py-2 px-2 text-right">開倉總成本</th>
-                  <th class="py-2 px-2 text-right">最高淨利潤</th>
-                  <th class="py-2 px-2 text-right">GTC 止盈 / 止蝕價</th>
-                  <th class="py-2 px-2 text-right">14日換月日</th>
-                  <th class="py-2 px-2 text-center">記倉追蹤</th>
-                </tr>
-              </thead>
-              <tbody id="targetPortBody" class="divide-y divide-[var(--border)] font-mono tabular-nums"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
-          <h3 class="text-sm font-bold">槓鈴資金安全墊與免捱夜操作鐵律</h3>
-          <div id="barbellSplitBox" class="space-y-2.5 text-xs"></div>
-          <div class="border-t border-[var(--border)] pt-3 space-y-1.5 text-xs text-[var(--muted-foreground)] leading-relaxed">
-            <div class="font-semibold text-[var(--foreground)]">香港時區免捱夜 3 步曲：</div>
-            <div>1. <b>開倉限價單</b>：美股開市後按「實盤淨付」掛 Combo 限價單買入價差（最大虧損完全封頂）。</div>
-            <div>2. <b>只掛 GTC 止盈、禁掛盤中止蝕</b>：買方價差成本已封頂（佔$8k僅~2.5%）；5相位回測證實盤中 -40% 止蝕會被假跌穿掃損大蝕 54pp！只掛 <b>GTC +65% 止盈限價單</b>即可安心瞓覺。</div>
-            <div>3. <b>剩 14 日換月</b>：若去到「14日換月日」仍未入價獲利，主動平倉收回殘值，絕不死坐最後兩週。</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 2Y Multi-Phase Barbell Walk-Forward Attribution Strip -->
-      <div id="portMetricsGrid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
-      <!-- Honesty Audit: 5-Cohort Dispersion + Cash/Bull/Bear Attribution + Slippage Stress Matrix -->
-      <div id="stressTestPanel" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3"></div>
-    </section>
-
-    <!-- TAB 2: 100% Positive-Skew Bidirectional Options Studio -->
-    <section id="tab-options" class="tab-panel hidden space-y-4">
-      <div id="optKpiStrip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3.5">
-          <div class="flex items-center justify-between border-b border-[var(--border)] pb-2">
-            <h3 class="text-sm font-bold">雙向買方價差 GTC 落盤計算機</h3>
-            <span id="optExpBadge" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--secondary)]">—</span>
-          </div>
-
-          <div class="space-y-2.5 text-xs">
-            <div>
-              <label class="text-[var(--muted-foreground)] block mb-1">選擇美股 / ETF 標的</label>
-              <select id="optSymbolSelect" class="w-full px-2.5 py-1.5 font-mono rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"></select>
-            </div>
-            <div>
-              <label class="text-[var(--muted-foreground)] block mb-1">正偏度買方方向（100% 賺大過蝕）</label>
-              <select id="optModeSelect" class="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-                <option value="RECOMMENDED">系統多空因子自動配對（最優淨EV）</option>
-                <option value="BCS">Bull Call Debit Spread（買升・封頂博大）</option>
-                <option value="BPS">Bear Put Debit Spread（買跌・跌市進攻/對沖）</option>
-              </select>
-            </div>
-            <div>
-              <div class="flex justify-between mb-1">
-                <label for="optContracts" class="text-[var(--muted-foreground)]">合約張數 (1張 = 100股)</label>
-                <span id="optContractsDisp" class="font-mono font-bold text-[var(--primary)]">1 張</span>
-              </div>
-              <input id="optContracts" type="range" min="1" max="5" step="1" value="1" class="w-full accent-[var(--primary)]" />
-            </div>
-          </div>
-
-          <div id="optSimOutput" class="rounded-lg bg-[var(--background)] border border-[var(--border)] p-3 space-y-1.5 text-xs"></div>
-          <button id="simTrackBtn" class="w-full py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-bold hover:opacity-90 transition-opacity">
-            + 一鍵記入我的持倉監控
-          </button>
-          <p id="optSimReason" class="text-xs text-[var(--muted-foreground)] leading-relaxed"></p>
-        </div>
-
-        <div class="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3 min-w-0">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <select id="optTierFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-                <option value="ALL">全部分層</option>
-                <option value="TIER_1">Tier 1 細倉首選 (&le;$240·高淨EV)</option>
-                <option value="TIER_2">Tier 2 正EV次選觀察</option>
-                <option value="TIER_3">Tier 3 跨財報/差價闊封鎖</option>
-              </select>
-              <select id="optStratFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-                <option value="ALL">全部方向 (Bull + Bear)</option>
-                <option value="Bull Call">🟢 Bull Call (順勢買升)</option>
-                <option value="Bear Put">🔴 Bear Put (破位買跌)</option>
-              </select>
-              <select id="optAssetFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-                <option value="ALL">個股 + ETF</option>
-                <option value="ETF">只看零財報地雷 ETF</option>
-                <option value="STOCK">只看美股龍頭個股</option>
-              </select>
-            </div>
-            <span class="text-xs text-[var(--muted-foreground)]">點擊任意行載入左側模擬器</span>
-          </div>
-
-          <div class="overflow-x-auto">
-            <table class="w-full text-xs text-left border-collapse min-w-[860px]">
-              <thead>
-                <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                  <th class="py-2 px-2">分層</th>
-                  <th class="py-2 px-2">標的 / Alpha</th>
-                  <th class="py-2 px-2">正偏度買方價差合約</th>
-                  <th class="py-2 px-2 text-right">封頂成本</th>
-                  <th class="py-2 px-2 text-right">最高利潤</th>
-                  <th class="py-2 px-2 text-right">賺賠比</th>
-                  <th class="py-2 px-2 text-right">GTC 止盈/止蝕</th>
-                  <th class="py-2 px-2 text-right">混合淨EV (RN/實證)</th>
-                  <th class="py-2 px-2 text-right">雙重障礙勝率</th>
-                  <th class="py-2 px-2 text-center">記倉</th>
-                </tr>
-              </thead>
-              <tbody id="optTableBody" class="divide-y divide-[var(--border)] font-mono tabular-nums"></tbody>
-            </table>
-          </div>
-        </div>
+        <div id="myPositionsWrap" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
     </section>
 
-    <!-- TAB 3: $8k Barbell 2-Year Equity Curve & Underlying Technical Chart -->
-    <section id="tab-overview" class="tab-panel hidden space-y-4">
-      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-semibold text-[var(--muted-foreground)]">快速切換美股／ETF（綠點=多頭領漲 · 紅點=空頭破位 · 黃點=觀察）：</span>
-          <select id="symbolSelect" class="px-2.5 py-1 text-xs font-mono rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]"></select>
+    <!-- TAB 2: Simple Explore Picks -->
+    <section id="tab-explore" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="glass-card" style="padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button data-dir="ALL" class="pill-btn active dir-filter-btn">全部</button>
+          <button data-dir="BULL" class="pill-btn dir-filter-btn">🟢 買升 CALL</button>
+          <button data-dir="BEAR" class="pill-btn dir-filter-btn">🔴 買跌 PUT</button>
         </div>
-        <div id="symbolPills" class="flex flex-wrap gap-1.5"></div>
-      </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div class="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 min-w-0">
-          <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 id="chartTitle" class="text-lg font-bold font-mono">BARBELL</h2>
-                <span id="chartName" class="text-xs text-[var(--muted-foreground)]"></span>
-                <span id="chartBadge" class="px-2 py-0.5 text-xs font-semibold rounded-full"></span>
-                <span id="chartSector" class="px-2 py-0.5 text-xs rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]"></span>
-              </div>
-              <div id="chartMeta" class="text-xs text-[var(--muted-foreground)] mt-1 font-mono tabular-nums"></div>
-            </div>
-            <div class="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs">
-              <button id="modePort" class="px-2.5 py-1 rounded-md font-semibold">$8k槓鈴vs標普</button>
-              <button id="modePrice" class="px-2.5 py-1 rounded-md font-semibold">標的技術均線</button>
-            </div>
-          </div>
-
-          <div id="legendRow" class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)] mb-2"></div>
-
-          <div id="chartWrap" class="relative w-full h-80 sm:h-96">
-            <canvas id="mainCanvas" class="w-full h-full block"></canvas>
-            <div id="chartTooltip" class="hidden pointer-events-none absolute top-2 left-2 bg-[var(--background)] border border-[var(--border)] rounded-lg px-3 py-2 text-xs font-mono tabular-nums shadow-lg z-10"></div>
-          </div>
-
-          <div id="diagBanner" class="mt-3 text-xs px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)]"></div>
-        </div>
-
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3.5 min-w-0">
-          <div class="flex items-center justify-between border-b border-[var(--border)] pb-2.5">
-            <h3 class="text-sm font-bold">標的多空因子剖面</h3>
-            <span id="planSymbolTag" class="text-xs font-mono px-2 py-0.5 rounded bg-[var(--secondary)]">SPY</span>
-          </div>
-          <div class="grid grid-cols-2 gap-2 text-center font-mono tabular-nums text-xs">
-            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-              <div class="font-sans text-[var(--muted-foreground)]">橫截面 Alpha 分位</div>
-              <div id="fAlphaPct" class="text-base font-bold mt-0.5">—</div>
-            </div>
-            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-              <div class="font-sans text-[var(--muted-foreground)]">RS 相對強度 (1-99)</div>
-              <div id="fRsRating" class="text-base font-bold mt-0.5">—</div>
-            </div>
-            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-              <div class="font-sans text-[var(--muted-foreground)]">殘差動能 Z-Score</div>
-              <div id="fMomZ" class="text-base font-bold mt-0.5">—</div>
-            </div>
-            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-              <div class="font-sans text-[var(--muted-foreground)]">Yang-Zhang 波幅</div>
-              <div id="fYzVol" class="text-base font-bold mt-0.5">—</div>
-            </div>
-          </div>
-          <div id="stockOptQuickBox" class="rounded-lg bg-[var(--background)] border border-[var(--border)] p-3 space-y-2 text-xs"></div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label style="font-size:12px;color:var(--ink-muted);display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="showBlockedChk" type="checkbox" /> 顯示封鎖名單 (T3)
+          </label>
+          <input id="optSearchInput" type="text" placeholder="搜尋代號 (如 COST)" style="width:155px;" />
         </div>
       </div>
+
+      <div id="exploreCardsGrid" class="grid-2"></div>
+
+      <details class="glass-card" style="padding:14px 16px;">
+        <summary>🌟 點開睇：目前強勢多頭 &amp; 弱勢空頭焦點股（只供參考）</summary>
+        <div id="focusStocksWrap" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;font-size:12px;"></div>
+      </details>
     </section>
 
-    <!-- TAB 4: 72-Asset Bidirectional Factor Screener -->
-    <section id="tab-screener" class="tab-panel hidden space-y-4">
-      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <input id="searchInput" type="text" placeholder="搜尋美股或 ETF 代號..."
-              class="px-3 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] w-44" />
-            <select id="assetTypeFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-              <option value="ALL">全部美股與ETF (72)</option>
-              <option value="ETF">12隻零財報地雷 ETF</option>
-              <option value="STOCK">60隻美股龍頭個股</option>
-            </select>
-            <select id="statusFilter" class="px-2.5 py-1.5 text-xs rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)]">
-              <option value="ALL">全部多空方向</option>
-              <option value="BULL_ALPHA">🟢 多頭領漲 (配 Bull Call)</option>
-              <option value="BEAR_SHORT">🔴 空頭破位 (配 Bear Put)</option>
-              <option value="WATCH_PULLBACK">🟡 拉回觀察</option>
-            </select>
+    <!-- TAB 3: Track Record & Anime Guide Crew Intro -->
+    <section id="tab-record" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- Meet the 3 Anime Guides (Introduction Section!) -->
+      <div class="glass-card" style="padding:16px;">
+        <h2 style="margin:0 0 12px;font-size:16px;font-weight:800;">🎀 認識你的 3 位槓鈴策略導航員</h2>
+        <div class="grid-3">
+          <div class="crew-card">
+            <img id="crewBullImg" class="crew-img" alt="多頭導航員小晴" />
+            <div style="font-size:14px;font-weight:900;color:var(--mint);">小晴 · 多頭領漲</div>
+            <p style="margin:5px 0 0;font-size:12px;line-height:1.5;color:var(--ink-muted);">專搵強勢抗跌美股做 <b>Bull Call</b>，賺大過蝕！</p>
           </div>
-          <span id="tableCount" class="text-xs text-[var(--muted-foreground)]"></span>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="w-full text-xs text-left border-collapse min-w-[960px]">
-            <thead>
-              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
-                <th class="py-2.5 px-2 cursor-pointer" data-sort="s">代號 / 類別</th>
-                <th class="py-2.5 px-2">多空方向</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="c">現價</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="ap">Alpha分位</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="zm">殘差動能Z</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="zq">盈利質量Z</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="rs">RS強度</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="p50">距MA50</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="yz">YZ波幅</th>
-                <th class="py-2.5 px-2 text-right cursor-pointer" data-sort="rsi">RSI14</th>
-                <th class="py-2.5 px-2">下次財報日</th>
-              </tr>
-            </thead>
-            <tbody id="screenerBody" class="divide-y divide-[var(--border)] font-mono tabular-nums"></tbody>
-          </table>
+          <div class="crew-card">
+            <img id="crewBalImg" class="crew-img" alt="槓鈴守護員小雅" />
+            <div style="font-size:14px;font-weight:900;color:var(--accent);">小雅 · 現金安全墊</div>
+            <p style="margin:5px 0 0;font-size:12px;line-height:1.5;color:var(--ink-muted);">守住 <b>75%+ 現金</b> 收息，寧缺勿濫絕唔歸零～</p>
+          </div>
+          <div class="crew-card">
+            <img id="crewBearImg" class="crew-img" alt="防禦策略師小凜" />
+            <div style="font-size:14px;font-weight:900;color:var(--bear);">小凜 · 跌市護盾</div>
+            <p style="margin:5px 0 0;font-size:12px;line-height:1.5;color:var(--ink-muted);">大市走弱時開 <b>Bear Put</b>，跌市一樣有得賺！</p>
+          </div>
         </div>
       </div>
-    </section>
 
-    <!-- TAB 5: Automated Catalysts & Macro Radar -->
-    <section id="tab-catalysts" class="tab-panel hidden space-y-4">
-      <div id="catalystGrid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+      <!-- Simple 2-Year Equity Chart -->
+      <div class="glass-card" style="padding:16px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <div>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">📈 $8,000 槓鈴 2 年成績（vs 標普 SPY）</h2>
+            <p id="chartSub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);"></p>
+          </div>
+          <div style="display:flex;gap:12px;font-size:12px;font-weight:700;">
+            <span style="color:#ec4899;">● 槓鈴策略</span>
+            <span style="color:#06b6d4;">● SPY 基準</span>
+          </div>
+        </div>
+        <div id="chartWrap" style="position:relative;width:100%;height:270px;">
+          <canvas id="eqCanvas" style="width:100%;height:100%;display:block;"></canvas>
+          <div id="chartTip" class="hidden mono" style="position:absolute;top:10px;left:10px;background:var(--surface-solid);border:1.5px solid var(--line);border-radius:12px;padding:7px 10px;font-size:11px;box-shadow:var(--shadow);pointer-events:none;"></div>
+        </div>
+      </div>
+
+      <!-- 4 Clean Headline Metrics -->
+      <div id="simpleMetricsGrid" class="grid-4"></div>
+
+      <!-- Advanced Details Collapsed by Default (Honest v5.2 Transparency!) -->
+      <details class="glass-card" style="padding:14px 16px;">
+        <summary>🔬 進階量化壓力測試 &amp; 5 相位明細（想睇先點開）</summary>
+        <div id="stressTestPanel" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;"></div>
+      </details>
+
+      <!-- Imminent Earnings Notice (Only if any!) -->
+      <details class="glass-card" style="padding:14px 16px;">
+        <summary>🗓 近期財報禁入 &amp; 除淨雷達</summary>
+        <div id="catSimpleWrap" style="margin-top:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
+      </details>
     </section>
 
   </div>
 
   <script>
 __DATA_INIT_BLOCK__
-
+    const IMGS = __IMG_MAP_JSON__;
     const POS_STORAGE_KEY = "quantpulse_v5_barbell_positions";
-    let selectedSymbol = (ROWS[0] || { s: "SPY" }).s;
-    let selectedOptSymbol = (OPTIONS[0] || { symbol: "QQQ" }).symbol;
-    let chartMode = (PORT_BT && PORT_BT.curve && PORT_BT.curve.length) ? "portfolio" : "price";
-    let sortKey = "ap";
-    let sortAsc = false;
-    let hoverIdx = -1;
+    const THEME_STORAGE_KEY = "quantpulse_ui_theme";
+    let exploreDir = "ALL";
 
     function fmt(v, d = 2) {
-      if (v === null || v === undefined || Number.isNaN(Number(v))) return "N/A";
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
       return Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
     }
 
-    function actionMeta(act) {
-      if (act === "BULL_ALPHA") return { text: "BULL 多頭領漲", cls: "bg-[var(--secondary)] text-[var(--success)] border border-[var(--border)]", dot: "var(--success)" };
-      if (act === "BEAR_SHORT") return { text: "BEAR 空頭破位", cls: "bg-[var(--secondary)] text-[var(--error)] border border-[var(--border)]", dot: "var(--error)" };
-      if (act === "MEAN_REV_DIP") return { text: "超賣反彈", cls: "bg-[var(--secondary)] text-[var(--primary)] border border-[var(--border)]", dot: "var(--primary)" };
-      if (act === "WATCH_PULLBACK") return { text: "拉回觀察", cls: "bg-[var(--secondary)] text-[var(--warning)] border border-[var(--border)]", dot: "var(--warning)" };
-      return { text: "中性觀望", cls: "bg-[var(--secondary)] text-[var(--muted-foreground)] border border-[var(--border)]", dot: "var(--muted-foreground)" };
+    function applyTheme(t) {
+      document.body.className = t === "dark" ? "theme-dark" : "theme-light";
+      const btn = document.getElementById("themeToggleBtn");
+      if (btn) btn.textContent = t === "dark" ? "🌙 夜霓模式" : "☀️ 亮彩模式";
+      try { localStorage.setItem(THEME_STORAGE_KEY, t); } catch (e) {}
+      requestAnimationFrame(drawEqChart);
     }
 
-    // Persistent LocalStorage Position Tracker & Daily Exit / 14-DTE Roll Auditor
+    function initTheme() {
+      let saved = "__DEFAULT_THEME__".includes("dark") ? "dark" : "light";
+      try {
+        const ls = localStorage.getItem(THEME_STORAGE_KEY);
+        if (ls === "dark" || ls === "light") saved = ls;
+      } catch (e) {}
+      applyTheme(saved);
+    }
+    document.getElementById("themeToggleBtn").addEventListener("click", () => {
+      applyTheme(document.body.classList.contains("theme-dark") ? "light" : "dark");
+    });
+
+    function mountImages() {
+      const setImg = (id, key) => {
+        const el = document.getElementById(id);
+        if (el && IMGS[key]) el.src = IMGS[key];
+      };
+      setImg("heroImg", "hero_guide");
+      setImg("crewBullImg", "bull_guide");
+      setImg("crewBalImg", "balance_guide");
+      setImg("crewBearImg", "bear_guide");
+    }
+
+    function setTab(id) {
+      document.querySelectorAll(".tab-panel").forEach(el => el.classList.add("hidden"));
+      document.getElementById("tab-" + id).classList.remove("hidden");
+      document.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tab === id);
+      });
+      if (id === "record") requestAnimationFrame(drawEqChart);
+    }
+    document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+    document.getElementById("headerPosBtn").addEventListener("click", () => {
+      setTab("today");
+      document.getElementById("positionsCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    // Position Tracker (Preserves v5.2 localStorage schema!)
     function loadSavedPositions() {
       try {
         const raw = localStorage.getItem(POS_STORAGE_KEY);
         return raw ? JSON.parse(raw) : [];
-      } catch (e) {
-        return [];
-      }
+      } catch (e) { return []; }
     }
-
     function savePositions(list) {
-      try {
-        localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(list));
-      } catch (e) {}
+      try { localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
       renderPositionTracker();
     }
-
-    function addTrackedPosition(posObj) {
+    function addTrackedPosition(p) {
       const list = loadSavedPositions();
-      const key = `${posObj.symbol}_${posObj.expiry}_${posObj.opt_type}_${posObj.long_strike}_${posObj.short_strike}`;
-      const existing = list.find(x => x.key === key);
-      if (existing) {
-        existing.qty = (existing.qty || 1) + (posObj.qty || 1);
-      } else {
-        list.unshift({
-          key,
-          added_date: DATA.run_date || new Date().toISOString().slice(0, 10),
-          ...posObj
-        });
-      }
+      const key = `${p.symbol}_${p.expiry}_${p.opt_type}_${p.long_strike}_${p.short_strike}`;
+      const hit = list.find(x => x.key === key);
+      if (hit) hit.qty = (hit.qty || 1) + (p.qty || 1);
+      else list.unshift({ key, added_date: DATA.run_date || new Date().toISOString().slice(0, 10), ...p });
       savePositions(list);
     }
-
     function removeTrackedPosition(key) {
       savePositions(loadSavedPositions().filter(x => x.key !== key));
     }
-
-    function daysBetween(d1Str, d2Str) {
-      const a = new Date(d1Str + "T00:00:00Z");
-      const b = new Date(d2Str + "T00:00:00Z");
-      return Math.round((b - a) / 86400000);
+    function daysBetween(d1, d2) {
+      return Math.round((new Date(d2 + "T00:00:00Z") - new Date(d1 + "T00:00:00Z")) / 86400000);
     }
-
-    function evaluatePositionAlert(pos) {
-      const todayStr = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
+    function evalPos(pos) {
+      const today = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
       const row = ROWS.find(x => x.s === pos.symbol);
       const liveSpot = row ? row.c : pos.entry_spot;
-      const ma50 = row ? row.m50 : pos.entry_spot;
-      const earnDate = row ? row.ed : null;
-      const remDte = daysBetween(todayStr, pos.expiry);
-      const daysToEarn = (earnDate && earnDate.length >= 10) ? daysBetween(todayStr, earnDate.slice(0, 10)) : null;
+      const remDte = daysBetween(today, pos.expiry);
       const isBull = pos.opt_type === "CALL";
-
-      if (remDte <= 0) {
-        return { level: "URGENT", cls: "text-[var(--error)] border-[var(--error)]", tag: "已到期結算", msg: `合約已到期 (${pos.expiry})，請核對結算損益並移除紀錄。`, liveSpot, remDte };
-      }
-      // 1) Target Profit Zone Reached!
+      if (remDte <= 0) return { level: "URGENT", cls: "badge-bear", tag: "已到期", msg: `請核對結算並移除`, liveSpot };
       if ((isBull && liveSpot >= pos.short_strike * 0.996) || (!isBull && liveSpot <= pos.short_strike * 1.004)) {
-        return { level: "TP", cls: "text-[var(--success)] border-[var(--success)]", tag: "達標止盈區", msg: `現價 $${fmt(liveSpot)} 已殺入目標行使價 $${pos.short_strike}！請檢查 GTC 止盈單 ($${pos.gtc_tp_sh}) 是否已成交或立即平倉鎖利！`, liveSpot, remDte };
+        return { level: "TP", cls: "badge-bull", tag: "🎉 達標止盈", msg: `現價 $${fmt(liveSpot)} 已到目標位 $${pos.short_strike}，留意 GTC $${pos.gtc_tp_sh} 止盈！`, liveSpot };
       }
-      // 2) Imminent Earnings Warning (<= 3 days)
-      if (daysToEarn !== null && daysToEarn >= 0 && daysToEarn <= 3) {
-        return { level: "WARN", cls: "text-[var(--error)] border-[var(--error)]", tag: `財報倒數${daysToEarn}日`, msg: `${pos.symbol} 將於 ${earnDate} 公布業績，建議放榜前平倉規避 IV Crush！`, liveSpot, remDte };
-      }
-      // 3) 14-DTE Time-Stop Roll Alert
       if (remDte <= 14) {
-        const inProfitDir = (isBull && liveSpot > pos.long_strike) || (!isBull && liveSpot < pos.long_strike);
-        return {
-          level: "ROLL",
-          cls: "text-[var(--warning)] border-[var(--warning)]",
-          tag: `剩 ${remDte} 日換月`,
-          msg: inProfitDir
-            ? `剩餘 ${remDte} 日且處於順勢價內區，可上移止盈保護利潤，最遲剩 4 日前平倉。`
-            : `剩餘 ${remDte} 日 (<=14DTE) 仍未入價脫離成本區，建議立即平倉收回殘值或換下月合約！`,
-          liveSpot,
-          remDte
-        };
+        return { level: "ROLL", cls: "badge-warn", tag: `剩 ${remDte} 日換月`, msg: `已進入 14 日內，考慮平倉收返殘值或換下月`, liveSpot };
       }
-      // 4) Underlying Trend Reversal Warning
-      if ((isBull && liveSpot < Math.min(pos.entry_spot * 0.955, ma50 * 0.975)) || (!isBull && liveSpot > Math.max(pos.entry_spot * 1.045, ma50 * 1.025))) {
-        return { level: "SL", cls: "text-[var(--warning)] border-[var(--warning)]", tag: "趨勢破位提醒", msg: `現價 $${fmt(liveSpot)} 已反向偏離趨勢（定義風險價差無須恐慌盤中市價斬倉，最大虧損已鎖死；可參考 $${pos.gtc_sl_sh} 檢視是否換馬）。`, liveSpot, remDte };
-      }
-      const movePct = ((liveSpot - pos.entry_spot) / Math.max(0.01, pos.entry_spot)) * 100 * (isBull ? 1 : -1);
-      return { level: "HOLD", cls: "text-[var(--primary)] border-[var(--border)]", tag: `順勢持有 (${remDte}D)`, msg: `現價 $${fmt(liveSpot)}（順向變動 ${movePct >= 0 ? '+' : ''}${fmt(movePct, 1)}%），續掛 GTC 止盈 $${pos.gtc_tp_sh} / 止蝕 $${pos.gtc_sl_sh}（換月日 ${pos.roll_exit_date}）。`, liveSpot, remDte };
+      return { level: "HOLD", cls: "badge-soft", tag: `安心持有 ${remDte}D`, msg: `現價 $${fmt(liveSpot)} · 續掛 GTC 止盈 $${pos.gtc_tp_sh}`, liveSpot };
     }
 
     function renderPositionTracker() {
@@ -512,51 +612,36 @@ __DATA_INIT_BLOCK__
       document.getElementById("headerPosCount").textContent = String(list.length);
       const wrap = document.getElementById("myPositionsWrap");
       const banner = document.getElementById("posAlertBanner");
-
       if (!list.length) {
         banner.classList.add("hidden");
-        wrap.innerHTML = `<div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">目前未有記錄持倉。開倉後點擊下方任意策略右側嘅 <b>「+ 記倉」</b>，系統每晚同步就會自動幫你盯實止盈、止蝕同 14 日換月時間！</div>`;
+        wrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:10px;border-radius:14px;background:var(--surface-soft);">仲未有持倉紀錄～見到啱心水嘅推薦卡按 <b>「＋記倉」</b>，小脈每晚同步就會自動幫你睇住止盈同換月日！</div>`;
         return;
       }
-
-      const evals = list.map(p => ({ pos: p, ev: evaluatePositionAlert(p) }));
-      const actionNeeded = evals.filter(x => x.ev.level !== "HOLD");
-
-      if (actionNeeded.length) {
-        banner.className = "rounded-xl border border-[var(--warning)] bg-[var(--card)] p-3.5 space-y-1.5 text-xs";
-        banner.innerHTML = `
-          <div class="font-bold text-[var(--warning)]">每日持倉出場／換月雷達：你有 ${actionNeeded.length} 筆持倉觸發操作提醒！</div>
-          ${actionNeeded.map(x => `<div class="font-mono"><b>[${x.ev.tag}] ${x.pos.symbol}</b> (${x.pos.qty}張 ${x.pos.expiry} $${x.pos.long_strike}/$${x.pos.short_strike}${x.pos.opt_type[0]}) — ${x.ev.msg}</div>`).join("")}`;
+      const evals = list.map(p => ({ p, ev: evalPos(p) }));
+      const alerts = evals.filter(x => x.ev.level !== "HOLD");
+      if (alerts.length) {
+        banner.classList.remove("hidden");
+        banner.innerHTML = `<b>🔔 小脈提醒你有 ${alerts.length} 張持倉到價／到期：</b> ` + alerts.map(x => `<span class="mono">${x.p.symbol} [${x.ev.tag}]</span>`).join(" · ");
       } else {
-        banner.className = "rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-xs flex items-center justify-between";
-        banner.innerHTML = `<span><b>持倉狀態正常：</b>已追蹤 ${list.length} 筆正偏度價差，全部處於 GTC 自動監控區間內，無須熬夜盯盤。</span>`;
+        banner.classList.add("hidden");
       }
-
-      wrap.innerHTML = evals.map(({ pos, ev }) => `
-        <div class="p-3 rounded-lg bg-[var(--background)] border ${ev.cls} flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div class="space-y-0.5">
-            <div class="flex flex-wrap items-center gap-2 font-mono">
-              <span class="px-2 py-0.5 rounded font-bold bg-[var(--secondary)] ${ev.cls}">${ev.tag}</span>
-              <span class="font-bold text-sm">${pos.symbol}</span>
-              <span>${pos.qty}張 · BUY $${pos.long_strike}${pos.opt_type[0]} / SELL $${pos.short_strike}${pos.opt_type[0]} (${pos.expiry})</span>
-              <span class="text-[var(--muted-foreground)]">成本 $${pos.entry_debit_sh}/股 ($${Math.round(pos.entry_debit_sh * 100 * pos.qty)})</span>
+      wrap.innerHTML = evals.map(({ p, ev }) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:11px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
+          <div style="display:flex;flex-direction:column;gap:3px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge ${ev.cls}">${ev.tag}</span>
+              <b class="mono" style="font-size:14px;">${p.symbol}</b>
+              <span class="mono" style="font-size:12px;color:var(--ink-muted);">${p.qty}張 · $${p.long_strike}/${p.short_strike}${p.opt_type[0]} · ${p.expiry}</span>
             </div>
-            <div class="text-[var(--muted-foreground)]">${ev.msg}</div>
+            <div style="font-size:12px;color:var(--ink-muted);">${ev.msg}</div>
           </div>
-          <button data-rm="${pos.key}" class="rm-pos-btn shrink-0 px-2.5 py-1 rounded bg-[var(--secondary)] hover:bg-[var(--error)] hover:text-white text-xs font-semibold transition-colors">
-            已平倉移除
-          </button>
+          <button data-rm="${p.key}" class="pill-btn rm-pos-btn">移除</button>
         </div>`).join("");
-
-      wrap.querySelectorAll(".rm-pos-btn").forEach(btn => {
-        btn.addEventListener("click", () => removeTrackedPosition(btn.dataset.rm));
-      });
+      wrap.querySelectorAll(".rm-pos-btn").forEach(btn => btn.addEventListener("click", () => removeTrackedPosition(btn.dataset.rm)));
     }
-
     document.getElementById("clearClosedBtn").addEventListener("click", () => savePositions([]));
     document.getElementById("exportPosBtn").addEventListener("click", () => {
-      const payload = JSON.stringify(loadSavedPositions(), null, 2);
-      const blob = new Blob([payload], { type: "application/json" });
+      const blob = new Blob([JSON.stringify(loadSavedPositions(), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -568,672 +653,339 @@ __DATA_INIT_BLOCK__
     });
     document.getElementById("importPosBtn").addEventListener("click", () => document.getElementById("importPosFile").click());
     document.getElementById("importPosFile").addEventListener("change", (ev) => {
-      const file = ev.target.files && ev.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
         try {
-          const parsed = JSON.parse(String(reader.result || "[]"));
+          const parsed = JSON.parse(String(rd.result || "[]"));
           if (Array.isArray(parsed)) savePositions(parsed);
         } catch (e) {}
       };
-      reader.readAsText(file);
+      rd.readAsText(f);
       ev.target.value = "";
     });
-    document.getElementById("headerPosBtn").addEventListener("click", () => setTab("barbell"));
 
-    function renderRegimeBanner() {
+    function renderHero() {
       const reg = REGIME || {};
       const u = reg.us_regime || "NEUTRAL_CHOP";
-      const badgeCls = u === "RISK_ON"
-        ? "bg-[var(--secondary)] text-[var(--success)] border-[var(--success)]"
-        : u === "RISK_OFF"
-        ? "bg-[var(--secondary)] text-[var(--error)] border-[var(--error)]"
-        : "bg-[var(--secondary)] text-[var(--warning)] border-[var(--warning)]";
-      document.getElementById("regimeBanner").innerHTML = `
-        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 text-xs">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="px-2.5 py-1 rounded-full font-bold border ${badgeCls}">${reg.regime_label_zh || u}</span>
-            <span class="font-mono">VIX <b>${fmt(reg.vix ?? 18, 2)}</b></span>
-            <span class="font-mono">10Y美債 <b>${fmt(reg.tnx_yield ?? 4.2, 2)}%</b></span>
-            <span class="font-mono">SPY距MA200 <b>${(reg.spy_vs_ma200_pct ?? 0) >= 0 ? '+' : ''}${fmt(reg.spy_vs_ma200_pct ?? 0, 1)}%</b></span>
-            <span class="font-mono">QQQ距MA50 <b>${(reg.qqq_vs_ma50_pct ?? 0) >= 0 ? '+' : ''}${fmt(reg.qqq_vs_ma50_pct ?? 0, 1)}%</b></span>
-          </div>
-          <div class="text-[var(--muted-foreground)] leading-relaxed">${reg.playbook_zh || ''}</div>
-        </div>`;
+      const allocs = (TARGET_PORT && TARGET_PORT.allocations) || [];
+      const b = document.getElementById("heroRegimeBadge");
+      if (u === "RISK_ON") { b.className = "badge badge-bull"; b.textContent = "☀️ 多頭順風"; }
+      else if (u === "RISK_OFF") { b.className = "badge badge-bear"; b.textContent = "☂️ 高波防禦"; }
+      else { b.className = "badge badge-warn"; b.textContent = "🌤 震盪均衡"; }
+      document.getElementById("datePill").textContent = `${DATA.run_date} · v5.2`;
+      document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)}`;
+      const cashPct = fmt((TARGET_PORT && TARGET_PORT.cash_reserve_pct) ?? 100, 1);
+      const speech = allocs.length
+        ? `今日嚴選 ${allocs.length} 張高質素「賺大過蝕」價差，其餘 ${cashPct}% 現金穩穩收息～記得只掛 +65% 止盈單就得啦！`
+        : `今日大市未有啱心水嘅靚價單，寧缺勿濫！100% 資金留喺現金池安全收息，等機會再出手～`;
+      document.getElementById("heroSpeech").textContent = speech;
+      document.getElementById("mainHeading").textContent = allocs.length
+        ? `小脈今日精選：${allocs.map(a => a.symbol).join("、")} ✨`
+        : `今日安心觀望，守護本金最緊要 ✨`;
     }
 
-    function renderKPIs() {
-      const pf = PORT_BT || {};
-      const tp = TARGET_PORT || {};
-      const allocs = tp.allocations || [];
-      const t1Bull = OPTIONS.filter(o => o.tier === "TIER_1" && o.primary_payoff_type === "DEBIT_BULL");
-      const t1Bear = OPTIONS.filter(o => o.tier === "TIER_1" && o.primary_payoff_type === "DEBIT_BEAR");
-      const bestOpt = [...OPTIONS].filter(o => o.tier === "TIER_1").sort((a, b) => (b.primary_ev_1c ?? 0) - (a.primary_ev_1c ?? 0))[0] || OPTIONS[0];
-
-      document.getElementById("mainHeading").textContent = `美股全天候槓鈴正偏度期權工作台 v5.2 (${DATA.run_date})`;
-
-      const pRet = pf.portfolio_total_return_pct ?? 0;
-      const bRet = pf.spy_total_return_pct ?? 0;
-      const pAlpha = pf.annualized_alpha_pct ?? 0;
-
-      document.getElementById("kpiStrip").innerHTML = `
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>$8k 槓鈴2年 5相位平均 (vs SPY)</span><span class="font-mono ${pAlpha >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">Alpha ${pAlpha >= 0 ? '+' : ''}${fmt(pAlpha, 1)}%/年</span>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-2xl font-bold font-mono tabular-nums ${pRet >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${pRet >= 0 ? '+' : ''}${fmt(pRet, 1)}%</span>
-            <span class="text-xs font-mono text-[var(--muted-foreground)]">SPY ${bRet >= 0 ? '+' : ''}${fmt(bRet, 1)}%</span>
-          </div>
-          <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono">
-            Beta ${fmt(pf.beta_to_spy ?? 0, 2)} · 均${pf.total_spreads_traded ?? 0}筆勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}%
-          </div>
-        </div>
-
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>今日 $8,000 槓鈴資金保護</span><span class="font-mono text-[var(--primary)]">保本底盤 ${fmt(tp.cash_reserve_pct ?? 83, 1)}%</span>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-2xl font-bold font-mono tabular-nums">$${fmt(tp.invested_debit_usd ?? 0, 0)}</span>
-            <span class="text-xs font-mono text-[var(--success)]">博最高 +$${fmt(tp.max_potential_profit_usd ?? 0, 0)}</span>
-          </div>
-          <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono">
-            共 ${allocs.length} 張去重價差 · 最大封頂虧損即開倉成本（無盤中止蝕防掃損）
-          </div>
-        </div>
-
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>Tier 1 雙向買方信號 (&le;$240/張)</span><span class="font-mono">72 美股+ETF</span>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-xl font-bold font-mono text-[var(--success)]">${t1Bull.length} 買升</span>
-            <span class="text-muted">/</span>
-            <span class="text-xl font-bold font-mono text-[var(--error)]">${t1Bear.length} 買跌</span>
-          </div>
-          <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono truncate">
-            買升: ${t1Bull.map(x => x.symbol).join("·") || "—"} | 買跌: ${t1Bear.slice(0, 4).map(x => x.symbol).join("·") || "—"}
-          </div>
-        </div>
-
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>全場最高正偏度淨 EV 首選</span><span class="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--success)] font-semibold">賺&gt;蝕</span>
-          </div>
-          <div class="mt-2 flex items-baseline gap-2">
-            <span class="text-2xl font-bold font-mono">${bestOpt ? bestOpt.symbol : '—'}</span>
-            <span class="text-xs font-mono text-[var(--success)]">${bestOpt ? `R:R ${fmt(bestOpt.primary_rr_ratio, 2)}x (+$${fmt(bestOpt.primary_ev_1c, 0)} EV)` : ''}</span>
-          </div>
-          <div class="mt-2 text-xs text-[var(--muted-foreground)] font-mono truncate">
-            ${bestOpt ? `成本 $${fmt(bestOpt.primary_capital_1c, 0)} 博 +$${fmt(bestOpt.primary_credit_1c, 0)} · 差價 ${bestOpt.primary_spread_pct}%` : ''}
-          </div>
-        </div>`;
-    }
-
-    function setTab(id) {
-      document.querySelectorAll(".tab-panel").forEach(el => el.classList.add("hidden"));
-      document.getElementById("tab-" + id).classList.remove("hidden");
-      document.querySelectorAll(".tab-btn").forEach(btn => {
-        const active = btn.dataset.tab === id;
-        btn.className = "tab-btn px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors " +
-          (active ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)] hover:bg-[var(--secondary)]");
-      });
-      if (id === "overview") requestAnimationFrame(drawChart);
-    }
-    document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
-
-    // TAB 1: Barbell Basket & Metrics
-    function renderBarbellTab() {
-      const pf = PORT_BT || {};
-      const tp = TARGET_PORT || {};
+    function computeFittedBasket() {
       const userCap = Math.max(1000, Number(document.getElementById("portCapInput").value) || 8000);
-      const maxOptBudget = userCap * 0.25;
-      const allocs = tp.allocations || [];
-
-      // Dynamically fit spreads into user's 25% active budget!
-      let runningDebit = 0;
-      let runningMaxP = 0;
-      let runningSl = 0;
+      const maxOpt = userCap * 0.25;
+      const allocs = (TARGET_PORT && TARGET_PORT.allocations) || [];
+      let used = 0, maxP = 0;
       const fitted = [];
       allocs.forEach(a => {
-        const unitDebit = a.debit_usd;
-        if (runningDebit + unitDebit <= maxOptBudget + 25) {
-          const mult = Math.max(1, Math.min(3, Math.floor((maxOptBudget / Math.max(3, allocs.length)) / unitDebit) || 1));
-          const effQty = (runningDebit + unitDebit * mult <= maxOptBudget) ? mult : 1;
-          runningDebit += unitDebit * effQty;
-          runningMaxP += a.max_profit_usd * effQty;
-          runningSl += a.gtc_sl_risk_usd * effQty;
+        if (used + a.debit_usd <= maxOpt + 25) {
+          const mult = Math.max(1, Math.min(3, Math.floor((maxOpt / Math.max(3, allocs.length)) / a.debit_usd) || 1));
+          const effQty = (used + a.debit_usd * mult <= maxOpt) ? mult : 1;
+          used += a.debit_usd * effQty;
+          maxP += a.max_profit_usd * effQty;
           fitted.push({ ...a, effQty });
         }
       });
+      return { userCap, cashUsd: Math.max(0, userCap - used), cashPct: (Math.max(0, userCap - used) / userCap) * 100, used, maxP, fitted };
+    }
 
-      const cashUsd = Math.max(0, userCap - runningDebit);
-      const cashPct = (cashUsd / userCap) * 100;
-      const optPct = (runningDebit / userCap) * 100;
+    function renderToday() {
+      const pf = PORT_BT || {};
+      const f = computeFittedBasket();
+      document.getElementById("kpiStrip").innerHTML = `
+        <div class="kpi-tile kpi-mint">
+          <div style="font-size:12px;opacity:.92;font-weight:700;">🛡️ 安心現金底盤</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">$${fmt(f.cashUsd, 0)}</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">佔總本金 ${fmt(f.cashPct, 1)}% · 穩賺利息</div>
+        </div>
+        <div class="kpi-tile kpi-sky">
+          <div style="font-size:12px;opacity:.92;font-weight:700;">🎯 今日期權投入</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">$${fmt(f.used, 0)}</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">目標最高賺 +$${fmt(f.maxP, 0)}</div>
+        </div>
+        <div class="kpi-tile kpi-sakura">
+          <div style="font-size:12px;opacity:.92;font-weight:700;">📈 2 年回測表現</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">跑贏標普 ${(pf.spy_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.spy_total_return_pct ?? 0, 1)}% 基準</div>
+        </div>`;
 
       document.getElementById("targetPortSub").textContent =
-        `總本金 $${fmt(userCap, 0)} → 保本現金 $${fmt(cashUsd, 0)} (${fmt(cashPct, 1)}%) ＋ 期權開倉總成本 $${fmt(runningDebit, 0)} (${fmt(optPct, 1)}%)，最高潛在淨利潤 +$${fmt(runningMaxP, 0)}`;
+        `總本金 $${fmt(f.userCap, 0)}：現金 ${fmt(f.cashPct, 1)}% ＋ 期權 ${fmt((f.used / f.userCap) * 100, 1)}%`;
 
-      document.getElementById("barbellSplitBox").innerHTML = `
-        <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
-          <div class="flex justify-between"><span>保本貨幣基金底盤 (~4.2%息)</span><span class="font-mono font-bold text-[var(--success)]">$${fmt(cashUsd, 0)} (${fmt(cashPct, 1)}%)</span></div>
-          <div class="flex justify-between"><span>雙向買方期權封頂總投入</span><span class="font-mono font-bold text-[var(--primary)]">$${fmt(runningDebit, 0)} (${fmt(optPct, 1)}%)</span></div>
-          <div class="flex justify-between"><span>軟性警戒參考 (-40%)</span><span class="font-mono text-[var(--warning)]">-$${fmt(runningSl, 0)} (-${fmt((runningSl / userCap) * 100, 1)}%)</span></div>
-          <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span>全部達標最高總淨利潤</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(runningMaxP, 0)} (+${fmt((runningMaxP / userCap) * 100, 1)}%)</span></div>
-          <div class="w-full h-2.5 rounded-full bg-[var(--secondary)] overflow-hidden flex mt-1">
-            <div style="width:${cashPct}%;background:var(--success)"></div>
-            <div style="width:${optPct}%;background:var(--primary)"></div>
-          </div>
-        </div>`;
-
-      const tbody = document.getElementById("targetPortBody");
-      tbody.innerHTML = "";
-      fitted.forEach(a => {
+      const grid = document.getElementById("todayPicksGrid");
+      grid.innerHTML = "";
+      f.fitted.forEach(a => {
         const isBull = a.payoff_type === "DEBIT_BULL";
-        const dirBadge = isBull
-          ? '<span class="px-2 py-0.5 rounded text-xs font-sans font-bold bg-[var(--secondary)] text-[var(--success)]">買升 CALL</span>'
-          : '<span class="px-2 py-0.5 rounded text-xs font-sans font-bold bg-[var(--secondary)] text-[var(--error)]">買跌 PUT</span>';
-        const tr = document.createElement("tr");
-        tr.className = "hover:bg-[var(--secondary)] transition-colors";
-        tr.innerHTML = `
-          <td class="py-2.5 px-2">${dirBadge}<div class="font-bold mt-1">${a.symbol} <span class="font-normal text-[var(--muted-foreground)]">$${fmt(a.spot)}</span></div></td>
-          <td class="py-2.5 px-2"><div class="font-semibold">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]}</div><div class="text-xs text-[var(--muted-foreground)]">到期 ${a.expiry} (${a.dte}D) · 單價 $${a.entry_debit_sh}</div></td>
-          <td class="py-2.5 px-2 text-right font-bold">${a.effQty} 張</td>
-          <td class="py-2.5 px-2 text-right">$${fmt(a.debit_usd * a.effQty, 0)}</td>
-          <td class="py-2.5 px-2 text-right font-bold text-[var(--success)]">+$${fmt(a.max_profit_usd * a.effQty, 0)}<div class="text-xs font-normal">${fmt(a.reward_risk_ratio, 2)}x</div></td>
-          <td class="py-2.5 px-2 text-right"><span class="text-[var(--success)]">$${a.gtc_tp_sh}</span> / <span class="text-[var(--error)]">$${a.gtc_sl_sh}</span></td>
-          <td class="py-2.5 px-2 text-right">${a.roll_exit_date}</td>
-          <td class="py-2.5 px-2 text-center"><button class="track-basket-btn px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-sans font-semibold text-xs">+ 記倉</button></td>`;
-        tr.querySelector(".track-basket-btn").addEventListener("click", (ev) => {
-          ev.stopPropagation();
+        const card = document.createElement("div");
+        card.className = "pick-card";
+        card.innerHTML = `
+          <div style="display:flex;align-items:center;gap:11px;">
+            <img class="avatar-ring" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="${isBull ? '多頭' : '防禦'}" />
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
+                <b class="mono" style="font-size:18px;">${a.symbol}</b>
+                <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
+              </div>
+              <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry}</div>
+            </div>
+            <button class="grad-btn track-btn" style="padding:7px 13px;font-size:12px;">＋記倉</button>
+          </div>
+          <div class="grid-4" style="font-size:12px;">
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">成本(最多蝕)</div><div class="mono" style="font-weight:800;font-size:14px;">$${fmt(a.debit_usd * a.effQty, 0)}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">最高賺 (${fmt(a.reward_risk_ratio, 2)}x)</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--mint);">+$${fmt(a.max_profit_usd * a.effQty, 0)}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">換月提醒日</div><div class="mono" style="font-weight:800;font-size:13px;">${a.roll_exit_date.slice(5)}</div></div>
+          </div>`;
+        card.querySelector(".track-btn").addEventListener("click", () => {
           addTrackedPosition({
-            symbol: a.symbol,
-            strategy: a.strategy,
-            expiry: a.expiry,
-            roll_exit_date: a.roll_exit_date,
-            long_strike: a.long_strike,
-            short_strike: a.short_strike,
-            opt_type: a.opt_type,
-            qty: a.effQty,
-            entry_debit_sh: a.entry_debit_sh,
-            gtc_tp_sh: a.gtc_tp_sh,
-            gtc_sl_sh: a.gtc_sl_sh,
-            entry_spot: a.spot
+            symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
+            long_strike: a.long_strike, short_strike: a.short_strike, opt_type: a.opt_type,
+            qty: a.effQty, entry_debit_sh: a.entry_debit_sh, gtc_tp_sh: a.gtc_tp_sh,
+            gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot
           });
         });
-        tbody.appendChild(tr);
+        grid.appendChild(card);
       });
 
-      document.getElementById("portMetricsGrid").innerHTML = [
-        { k: "5相位平均總回報", v: `${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%`, s: `終值 $${fmt(pf.ending_equity ?? 0, 0)} (SPY $${fmt(pf.spy_ending_equity ?? 0, 0)})` },
-        { k: "週一至五回報區間", v: `${fmt(pf.min_cohort_return_pct ?? 0, 1)}% ~ ${fmt(pf.max_cohort_return_pct ?? 0, 1)}%`, s: `中位數 ${fmt(pf.median_cohort_return_pct ?? 0, 1)}% (落差 ${fmt(pf.cohort_dispersion_pp ?? 0, 1)}pp)` },
-        { k: "槓鈴夏普 / 回撤", v: `${fmt(pf.portfolio_sharpe ?? 0, 2)} / ${fmt(pf.portfolio_max_dd_pct ?? 0, 1)}%`, s: `SPY 夏普 ${fmt(pf.spy_sharpe ?? 0, 2)} / ${fmt(pf.spy_max_dd_pct ?? 0, 1)}%` },
-        { k: "平均價差筆數", v: `${pf.total_spreads_traded ?? 0} 筆`, s: `勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · IR ${fmt(pf.information_ratio ?? 0, 2)}` },
-        { k: "盈虧歸因 (利息/多/空)", v: `$${fmt(pf.avg_cash_interest_usd ?? 0, 0)} 息`, s: `Bull $${fmt(pf.avg_bull_pnl_usd ?? 0, 0)} / Bear $${fmt(pf.avg_bear_pnl_usd ?? 0, 0)}` },
-        { k: "平均期權敞口", v: `${fmt(pf.avg_exposure_pct ?? 0, 1)}%`, s: `月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}% · 餘款保本收息` },
-      ].map(m => `
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
-          <div class="text-xs text-[var(--muted-foreground)]">${m.k}</div>
-          <div class="text-sm font-bold font-mono mt-1 text-[var(--primary)]">${m.v}</div>
-          <div class="text-xs font-mono text-[var(--muted-foreground)] mt-0.5">${m.s}</div>
-        </div>`).join("");
-
-      const st = pf.stress_tests || {};
-      const coh = pf.cohort_returns_pct || {};
-      const stressEl = document.getElementById("stressTestPanel");
-      if (stressEl) {
-        stressEl.innerHTML = `
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-xs font-bold">v5.2 誠實壓力測試與 5 相位歸因（基準滑點 $${fmt(pf.baseline_slippage_sh ?? 0.04, 2)}/股・entry/mark 同 IV）</h3>
-            <span class="text-xs font-mono text-[var(--muted-foreground)]">
-              ${Object.entries(coh).map(([d, v]) => `${d}: ${v >= 0 ? '+' : ''}${fmt(v, 1)}%`).join(" · ")}
-            </span>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono">
-            ${[
-              ["極窄 ETF 滑點 $0.02", st.slip_002],
-              ["基準現實滑點 $0.04", st.slip_004],
-              ["個股保守滑點 $0.06", st.slip_006],
-              ["闊差壓力滑點 $0.10", st.slip_010],
-              ["只用收市價 $0.04", st.close_only_004],
-            ].map(([lbl, obj]) => {
-              const r = obj ? obj.return_pct : null;
-              const col = r === null ? "" : (r >= 10 ? "text-[var(--success)]" : (r >= 0 ? "text-[var(--warning)]" : "text-[var(--error)]"));
-              return `<div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
-                <div class="font-sans text-[var(--muted-foreground)]">${lbl}</div>
-                <div class="font-bold mt-0.5 ${col}">${r === null ? "—" : `${r >= 0 ? '+' : ''}${fmt(r, 1)}%`}</div>
-                <div class="text-[11px] text-[var(--muted-foreground)]">${obj ? `Sh ${fmt(obj.sharpe, 2)} · 期權$${fmt(obj.options_pnl_usd, 0)}` : ""}</div>
-              </div>`;
-            }).join("")}
+      if (f.fitted.length < 2) {
+        const calm = document.createElement("div");
+        calm.className = "pick-card";
+        calm.style.background = "var(--surface-soft)";
+        calm.style.justifyContent = "center";
+        calm.innerHTML = `
+          <div style="display:flex;align-items:center;gap:12px;">
+            <img class="avatar-ring" src="${IMGS.balance_guide}" alt="小雅" />
+            <div>
+              <div style="font-weight:900;font-size:14px;color:var(--accent);">小雅話你知：寧缺勿濫～</div>
+              <div style="font-size:12px;color:var(--ink-muted);line-height:1.5;margin-top:3px;">
+                其餘 <b>$${fmt(f.cashUsd, 0)} (${fmt(f.cashPct, 1)}%)</b> 安心放喺現金池收息，唔好為咗買而硬開唔夠靚嘅單！
+              </div>
+            </div>
           </div>`;
+        grid.appendChild(calm);
       }
     }
-    document.getElementById("portCapInput").addEventListener("input", renderBarbellTab);
+    document.getElementById("portCapInput").addEventListener("input", renderToday);
 
-    // TAB 2: Positive-Skew Bidirectional Options Studio
-    let currentSimSpread = null;
-
-    function tierBadge(t) {
-      if (t === "TIER_1") return { txt: "T1 細倉首選", cls: "bg-[var(--secondary)] text-[var(--success)] border border-[var(--border)]" };
-      if (t === "TIER_2") return { txt: "T2 正EV觀察", cls: "bg-[var(--secondary)] text-[var(--warning)] border border-[var(--border)]" };
-      return { txt: "T3 風控封鎖", cls: "bg-[var(--secondary)] text-[var(--error)] border border-[var(--border)]" };
-    }
-
-    function initOptionsStudio() {
-      if (!OPTIONS.length) return;
-      const t1 = OPTIONS.filter(x => x.tier === "TIER_1");
-      const bullCnt = OPTIONS.filter(x => x.primary_payoff_type === "DEBIT_BULL" && x.tier !== "TIER_3").length;
-      const bearCnt = OPTIONS.filter(x => x.primary_payoff_type === "DEBIT_BEAR" && x.tier !== "TIER_3").length;
-      const etfT1 = t1.filter(x => x.is_etf);
-
-      document.getElementById("optKpiStrip").innerHTML = `
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">Tier 1 細倉首選 (&le;$240/張)</div>
-          <div class="mt-1.5 text-2xl font-bold font-mono text-[var(--success)]">${t1.length} 張精選</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono truncate">${t1.map(x => x.symbol).join(" · ")}</div>
-        </div>
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">多空買方價差分佈 (T1+T2)</div>
-          <div class="mt-1.5 text-xl font-bold font-mono"><span class="text-[var(--success)]">${bullCnt} Bull Call</span> / <span class="text-[var(--error)]">${bearCnt} Bear Put</span></div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)]">100% 最大利潤 &gt; 最大成本</div>
-        </div>
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">零財報地雷 ETF 首選</div>
-          <div class="mt-1.5 text-2xl font-bold font-mono text-[var(--primary)]">${etfT1.length} 隻 T1 ETF</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)] font-mono truncate">${etfT1.map(x => `${x.symbol}(差價${x.primary_spread_pct}%)`).join(" · ") || "SPY · QQQ · IWM"}</div>
-        </div>
-        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-          <div class="text-xs text-[var(--muted-foreground)]">GTC 免捱夜止蝕保護</div>
-          <div class="mt-1.5 text-xl font-bold font-mono text-[var(--success)]">只掛 GTC +65%</div>
-          <div class="mt-1 text-xs text-[var(--muted-foreground)]">定義風險不掛盤中止蝕（防假跌穿掃損）</div>
-        </div>`;
-
-      const sel = document.getElementById("optSymbolSelect");
-      sel.innerHTML = "";
-      OPTIONS.forEach(o => {
-        const dirTxt = o.primary_payoff_type === "DEBIT_BEAR" ? "買跌PUT" : "買升CALL";
-        sel.add(new Option(`${o.symbol} ($${o.spot}) · ${o.tier} · ${dirTxt} [成本$${fmt(o.primary_capital_1c,0)}→博+$${fmt(o.primary_credit_1c,0)}]`, o.symbol));
-      });
-      if (!OPTIONS.find(x => x.symbol === selectedOptSymbol)) selectedOptSymbol = OPTIONS[0].symbol;
-      sel.value = selectedOptSymbol;
-      sel.onchange = () => { selectedOptSymbol = sel.value; updateOptSim(); };
-      document.getElementById("optModeSelect").onchange = updateOptSim;
-      document.getElementById("optContracts").oninput = updateOptSim;
-      document.getElementById("optTierFilter").onchange = renderOptTable;
-      document.getElementById("optStratFilter").onchange = renderOptTable;
-      document.getElementById("optAssetFilter").onchange = renderOptTable;
-
-      updateOptSim();
-      renderOptTable();
-    }
-
-    function updateOptSim() {
-      const o = OPTIONS.find(x => x.symbol === selectedOptSymbol);
-      if (!o) return;
-      const mode = document.getElementById("optModeSelect").value;
-      const qty = Number(document.getElementById("optContracts").value) || 1;
-      document.getElementById("optContractsDisp").textContent = `${qty} 張`;
-      document.getElementById("optExpBadge").textContent = `${o.expiry} (${o.dte}D)`;
-
-      let sp = null;
-      let stratName = o.rec_strategy;
-      if (mode === "BCS" && o.bcs) { sp = o.bcs; stratName = "Bull Call Debit Spread"; }
-      else if (mode === "BPS" && o.bps) { sp = o.bps; stratName = "Bear Put Debit Spread"; }
-      else { sp = (o.primary_payoff_type === "DEBIT_BEAR" ? o.bps : o.bcs) || o.bcs || o.bps; }
-
-      if (!sp) return;
-      const isBull = sp.opt_type === "CALL";
-      currentSimSpread = {
-        symbol: o.symbol,
-        strategy: stratName,
-        expiry: o.expiry,
-        roll_exit_date: sp.roll_exit_date,
-        long_strike: sp.long_strike,
-        short_strike: sp.short_strike,
-        opt_type: sp.opt_type,
-        qty,
-        entry_debit_sh: sp.debit_per_share,
-        gtc_tp_sh: sp.gtc_tp_per_share,
-        gtc_sl_sh: sp.gtc_sl_per_share,
-        entry_spot: o.spot
-      };
-
-      document.getElementById("optSimOutput").innerHTML = `
-        <div class="font-mono space-y-1.5 pb-2 border-b border-[var(--border)]">
-          <div class="flex items-center gap-1.5"><span class="px-1.5 py-0.5 rounded text-[11px] font-bold bg-[var(--secondary)] text-[var(--success)]">BUY</span><span>${qty}張 ${o.expiry} $${sp.long_strike} ${sp.opt_type}（主進攻腿）</span></div>
-          <div class="flex items-center gap-1.5"><span class="px-1.5 py-0.5 rounded text-[11px] font-bold bg-[var(--secondary)] text-[var(--error)]">SELL</span><span>${qty}張 ${o.expiry} $${sp.short_strike} ${sp.opt_type}（降成本鎖翼寬 $${sp.width}）</span></div>
-        </div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">開倉封頂總成本 (Max Loss)</span><span class="font-mono font-semibold">$${fmt(sp.max_risk_1c * qty, 0)} ($${sp.debit_per_share}/股)</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">到期最高淨利潤 (Max Profit)</span><span class="font-mono font-bold text-[var(--success)]">+$${fmt(sp.max_profit_1c * qty, 0)} (R:R ${fmt(sp.reward_risk_ratio, 2)}x)</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">GTC 波段止盈限價 (+65%)</span><span class="font-mono font-bold text-[var(--success)]">$${sp.gtc_tp_per_share}/股 (賺 +$${fmt(sp.managed_tp_1c * qty, 0)})</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">最大虧損封頂 (不設盤中止蝕)</span><span class="font-mono font-bold text-[var(--warning)]">-$${fmt(sp.max_risk_1c * qty, 0)} (軟性警示 $${sp.gtc_sl_per_share})</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">14DTE 換月日 / 打和價</span><span class="font-mono">${sp.roll_exit_date} / $${sp.breakeven}</span></div>
-        <div class="flex justify-between border-t border-[var(--border)] pt-1.5"><span class="text-[var(--muted-foreground)]">混合EV (漂移中性 / 實證)</span><span class="font-mono font-bold ${sp.managed_ev_1c > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${sp.managed_ev_1c >= 0 ? '+' : ''}$${fmt(sp.managed_ev_1c * qty, 0)} (${fmt((sp.rn_ev_1c ?? 0) * qty, 0)}/${fmt((sp.emp_ev_1c ?? 0) * qty, 0)})</span></div>
-        <div class="flex justify-between"><span class="text-[var(--muted-foreground)]">雙重障礙勝率 (TP/SL/換月)</span><span class="font-mono">${fmt(sp.emp_touch_pop ?? 0, 1)}% (${sp.emp_tp_rate ?? 0}/${sp.emp_sl_rate ?? 0}/${sp.emp_roll_rate ?? 0}%)</span></div>`;
-      document.getElementById("optSimReason").textContent = `${isBull ? '順勢買升' : '破位買跌'}：${o.rec_reason}`;
-    }
-
-    document.getElementById("simTrackBtn").addEventListener("click", () => {
-      if (currentSimSpread) {
-        addTrackedPosition(currentSimSpread);
-        setTab("barbell");
-      }
-    });
-
-    function renderOptTable() {
-      const tf = document.getElementById("optTierFilter").value;
-      const sf = document.getElementById("optStratFilter").value;
-      const af = document.getElementById("optAssetFilter").value;
+    function renderExplore() {
+      const q = document.getElementById("optSearchInput").value.trim().toLowerCase();
+      const showT3 = document.getElementById("showBlockedChk").checked;
       const list = OPTIONS.filter(o => {
-        if (tf !== "ALL" && o.tier !== tf) return false;
-        if (sf !== "ALL" && !o.rec_strategy.includes(sf)) return false;
-        if (af === "ETF" && !o.is_etf) return false;
-        if (af === "STOCK" && o.is_etf) return false;
+        if (!showT3 && o.tier === "TIER_3") return false;
+        if (exploreDir === "BULL" && o.primary_payoff_type !== "DEBIT_BULL") return false;
+        if (exploreDir === "BEAR" && o.primary_payoff_type !== "DEBIT_BEAR") return false;
+        if (q && !(o.symbol.toLowerCase().includes(q) || (o.name || "").toLowerCase().includes(q))) return false;
         return true;
       });
-      const tbody = document.getElementById("optTableBody");
-      tbody.innerHTML = "";
-      list.forEach(o => {
-        const tb = tierBadge(o.tier);
-        const isBear = o.primary_payoff_type === "DEBIT_BEAR";
-        const ev = o.primary_ev_1c ?? 0;
-        const tr = document.createElement("tr");
-        tr.className = "hover:bg-[var(--secondary)] cursor-pointer transition-colors";
-        tr.innerHTML = `
-          <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-xs font-sans font-semibold ${tb.cls}">${tb.txt}</span></td>
-          <td class="py-2 px-2 font-bold">${o.symbol} ${o.is_etf ? '<span class="text-[10px] px-1 rounded bg-[var(--secondary)] text-[var(--primary)]">ETF</span>' : ''}<div class="text-xs font-normal text-[var(--muted-foreground)]">$${fmt(o.spot)} · P${fmt(o.alpha_percentile, 0)}</div></td>
-          <td class="py-2 px-2 font-sans"><div class="font-semibold ${isBear ? 'text-[var(--error)]' : 'text-[var(--success)]'}">${o.rec_strategy}</div><div class="text-xs font-mono text-[var(--muted-foreground)]">${o.primary_legs}</div></td>
-          <td class="py-2 px-2 text-right font-semibold">$${fmt(o.primary_capital_1c, 0)}</td>
-          <td class="py-2 px-2 text-right font-bold text-[var(--success)]">+$${fmt(o.primary_credit_1c, 0)}</td>
-          <td class="py-2 px-2 text-right font-bold text-[var(--primary)]">${fmt(o.primary_rr_ratio, 2)}x</td>
-          <td class="py-2 px-2 text-right"><span class="text-[var(--success)]">$${o.primary_gtc_tp_sh}</span> / <span class="text-[var(--error)]">$${o.primary_gtc_sl_sh}</span></td>
-          <td class="py-2 px-2 text-right font-bold ${ev > 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${ev >= 0 ? '+' : ''}$${fmt(ev, 1)}<div class="text-[11px] font-normal text-[var(--muted-foreground)]">${fmt(o.primary_rn_ev_1c ?? 0, 0)}/${fmt(o.primary_emp_ev_1c ?? 0, 0)}</div></td>
-          <td class="py-2 px-2 text-right">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%<div class="text-xs text-[var(--muted-foreground)]">差價 ${o.primary_spread_pct}% · ${o.quote_source === 'live_nbbo' ? 'NBBO' : '舊價'}</div></td>
-          <td class="py-2 px-2 text-center"><button class="row-track-btn px-2 py-1 rounded bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-white text-xs font-sans font-semibold">+記倉</button></td>`;
-        tr.addEventListener("click", () => {
-          selectedOptSymbol = o.symbol;
-          document.getElementById("optSymbolSelect").value = o.symbol;
-          document.getElementById("optModeSelect").value = "RECOMMENDED";
-          updateOptSim();
-        });
-        tr.querySelector(".row-track-btn").addEventListener("click", (e) => {
-          e.stopPropagation();
-          addTrackedPosition({
-            symbol: o.symbol,
-            strategy: o.rec_strategy,
-            expiry: o.expiry,
-            roll_exit_date: o.roll_exit_date,
-            long_strike: o.primary_long_strike,
-            short_strike: o.primary_short_strike,
-            opt_type: o.primary_opt_type,
-            qty: 1,
-            entry_debit_sh: o.primary_debit_sh,
-            gtc_tp_sh: o.primary_gtc_tp_sh,
-            gtc_sl_sh: o.primary_gtc_sl_sh,
-            entry_spot: o.spot
-          });
-        });
-        tbody.appendChild(tr);
-      });
-    }
-
-    // TAB 3: Chart & Overview
-    function initSelectors() {
-      const sel = document.getElementById("symbolSelect");
-      sel.innerHTML = "";
-      ROWS.forEach(r => {
-        sel.add(new Option(`${r.s} · ${r.n} [${r.act} · P${fmt(r.ap, 0)}]`, r.s));
-      });
-      sel.value = selectedSymbol;
-      sel.onchange = () => { chartMode = "price"; selectStock(sel.value); setChartMode("price"); };
-      renderPills();
-    }
-
-    function renderPills() {
-      const bulls = ROWS.filter(r => r.act === "BULL_ALPHA").slice(0, 8);
-      const bears = ROWS.filter(r => r.act === "BEAR_SHORT").slice(0, 8);
-      const wrap = document.getElementById("symbolPills");
-      wrap.innerHTML = "";
-      [...bulls, ...bears].forEach(item => {
-        const active = item.s === selectedSymbol && chartMode === "price";
-        const am = actionMeta(item.act);
-        const btn = document.createElement("button");
-        btn.className = "px-2 py-1 text-xs font-mono rounded-lg border transition-colors inline-flex items-center gap-1.5 " +
-          (active ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-bold" : "bg-[var(--background)] text-[var(--foreground)] border-[var(--border)] hover:bg-[var(--secondary)]");
-        btn.innerHTML = `<span class="w-1.5 h-1.5 rounded-full" style="background:${active ? 'currentColor' : am.dot}"></span>${item.s}`;
-        btn.addEventListener("click", () => { chartMode = "price"; selectStock(item.s); setChartMode("price"); });
-        wrap.appendChild(btn);
-      });
-    }
-
-    function selectStock(sym) {
-      selectedSymbol = sym;
-      hoverIdx = -1;
-      document.getElementById("symbolSelect").value = sym;
-      renderPills();
-      updateOverviewPanel();
-      drawChart();
-    }
-
-    function setChartMode(mode) {
-      chartMode = mode;
-      hoverIdx = -1;
-      document.getElementById("chartTooltip").classList.add("hidden");
-      document.getElementById("modePort").className = "px-2.5 py-1 rounded-md font-semibold " + (mode === "portfolio" ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]");
-      document.getElementById("modePrice").className = "px-2.5 py-1 rounded-md font-semibold " + (mode === "price" ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]");
-      document.getElementById("legendRow").innerHTML = mode === "portfolio"
-        ? `<span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 inline-block" style="background:var(--success)"></span>v5 $8,000 槓鈴雙向價差淨值</span><span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 inline-block" style="background:var(--chart-2)"></span>SPY 標普500 ($8,000起始)</span>`
-        : `<span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 inline-block" style="background:var(--chart-1)"></span>收市價</span><span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 inline-block" style="background:var(--chart-2)"></span>MA50</span><span class="inline-flex items-center gap-1.5"><span class="w-3 h-0.5 inline-block" style="background:var(--chart-4)"></span>MA200</span>`;
-      updateOverviewPanel();
-      drawChart();
-    }
-    document.getElementById("modePort").addEventListener("click", () => setChartMode("portfolio"));
-    document.getElementById("modePrice").addEventListener("click", () => setChartMode("price"));
-
-    function updateOverviewPanel() {
-      const r = ROWS.find(x => x.s === selectedSymbol) || ROWS[0];
-      if (!r) return;
-      const am = actionMeta(r.act);
-      const pf = PORT_BT || {};
-
-      if (chartMode === "portfolio" && pf.curve && pf.curve.length) {
-        document.getElementById("chartTitle").textContent = "$8k 槓鈴 vs SPY";
-        document.getElementById("chartName").textContent = `${pf.start_date} 至 ${pf.end_date}`;
-        const badge = document.getElementById("chartBadge");
-        badge.textContent = `終值 $${fmt(pf.ending_equity, 0)} (+${fmt(pf.portfolio_total_return_pct, 1)}%)`;
-        badge.className = "px-2 py-0.5 text-xs font-semibold rounded-full bg-[var(--secondary)] text-[var(--success)]";
-        document.getElementById("chartSector").textContent = `Beta ${fmt(pf.beta_to_spy, 2)} · Alpha +${fmt(pf.annualized_alpha_pct, 1)}%/年`;
-        document.getElementById("chartMeta").textContent = `75%+ 保本現金底盤 · 平均 ${pf.total_spreads_traded ?? 0} 筆雙向價差勝率 ${fmt(pf.spread_win_rate_pct ?? 0, 1)}% · 月勝率 ${fmt(pf.monthly_win_rate_pct ?? 0, 1)}%`;
+      const grid = document.getElementById("exploreCardsGrid");
+      grid.innerHTML = "";
+      if (!list.length) {
+        grid.innerHTML = `<div class="glass-card" style="padding:18px;font-size:13px;color:var(--ink-muted);text-align:center;">呢個篩選條件暫時未有合資格候選～</div>`;
       } else {
-        document.getElementById("chartTitle").textContent = r.s;
-        document.getElementById("chartName").textContent = r.n;
-        const badge = document.getElementById("chartBadge");
-        badge.textContent = am.text;
-        badge.className = "px-2 py-0.5 text-xs font-semibold rounded-full " + am.cls;
-        document.getElementById("chartSector").textContent = r.sec;
-        document.getElementById("chartMeta").textContent = `現價 $${fmt(r.c)} · MA50 $${fmt(r.m50)} (${r.p50 >= 0 ? '+' : ''}${fmt(r.p50)}%) · MA200 $${fmt(r.m200)}`;
+        list.forEach(o => {
+          const isBull = o.primary_payoff_type === "DEBIT_BULL";
+          const tBadge = o.tier === "TIER_1"
+            ? `<span class="badge badge-bull">⭐ 首選</span>`
+            : (o.tier === "TIER_2" ? `<span class="badge badge-warn">👀 觀察</span>` : `<span class="badge badge-bear">⛔ 封鎖</span>`);
+          const card = document.createElement("div");
+          card.className = "pick-card";
+          card.innerHTML = `
+            <div style="display:flex;align-items:center;gap:10px;">
+              <img class="avatar-ring" style="width:44px;height:44px;" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="" />
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${tBadge}
+                  <b class="mono" style="font-size:16px;">${o.symbol}</b>
+                  <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(o.spot)}</span>
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${o.primary_legs}</div>
+              </div>
+              <button class="pill-btn exp-track" style="font-weight:800;">＋記倉</button>
+            </div>
+            <div class="grid-4" style="font-size:11px;">
+              <div class="stat-mini"><div style="color:var(--ink-muted);">成本</div><div class="mono" style="font-weight:800;">$${fmt(o.primary_capital_1c, 0)}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">最高賺</div><div class="mono" style="font-weight:800;color:var(--mint);">+$${fmt(o.primary_credit_1c, 0)}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">GTC止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${o.primary_gtc_tp_sh}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">歷史勝率</div><div class="mono" style="font-weight:800;">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%</div></div>
+            </div>`;
+          card.querySelector(".exp-track").addEventListener("click", () => {
+            addTrackedPosition({
+              symbol: o.symbol, strategy: o.rec_strategy, expiry: o.expiry, roll_exit_date: o.roll_exit_date,
+              long_strike: o.primary_long_strike, short_strike: o.primary_short_strike, opt_type: o.primary_opt_type,
+              qty: 1, entry_debit_sh: o.primary_debit_sh, gtc_tp_sh: o.primary_gtc_tp_sh,
+              gtc_sl_sh: o.primary_gtc_sl_sh, entry_spot: o.spot
+            });
+            setTab("today");
+          });
+          grid.appendChild(card);
+        });
       }
 
-      document.getElementById("planSymbolTag").textContent = r.s;
-      document.getElementById("fAlphaPct").textContent = `P${fmt(r.ap, 0)}`;
-      document.getElementById("fRsRating").textContent = `${r.rs}`;
-      document.getElementById("fMomZ").textContent = `${r.zm >= 0 ? '+' : ''}${fmt(r.zm, 2)}`;
-      document.getElementById("fYzVol").textContent = `${fmt(r.yz, 1)}%`;
+      const bulls = ROWS.filter(r => r.act === "BULL_ALPHA").slice(0, 8);
+      const bears = ROWS.filter(r => r.act === "BEAR_SHORT").slice(0, 8);
+      document.getElementById("focusStocksWrap").innerHTML = `
+        <div><b>🟢 多頭強勢：</b> ${bulls.map(x => `<span class="badge badge-bull mono" style="margin:2px;">${x.s} $${fmt(x.c, 0)}</span>`).join("") || "—"}</div>
+        <div><b>🔴 空頭弱勢：</b> ${bears.map(x => `<span class="badge badge-bear mono" style="margin:2px;">${x.s} $${fmt(x.c, 0)}</span>`).join("") || "—"}</div>`;
+    }
+    document.querySelectorAll(".dir-filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        exploreDir = btn.dataset.dir;
+        document.querySelectorAll(".dir-filter-btn").forEach(b => b.classList.toggle("active", b === btn));
+        renderExplore();
+      });
+    });
+    document.getElementById("showBlockedChk").addEventListener("change", renderExplore);
+    document.getElementById("optSearchInput").addEventListener("input", renderExplore);
 
-      const opt = OPTIONS.find(o => o.symbol === r.s);
-      document.getElementById("stockOptQuickBox").innerHTML = opt
-        ? `<div class="font-bold">${opt.rec_strategy} (${opt.tier})</div>
-           <div class="font-mono text-[var(--muted-foreground)]">${opt.primary_legs}</div>
-           <div class="flex justify-between"><span>成本 / 最高利潤:</span><span class="font-mono font-bold text-[var(--success)]">$${fmt(opt.primary_capital_1c,0)} → +$${fmt(opt.primary_credit_1c,0)} (${opt.primary_rr_ratio}x)</span></div>
-           <div class="flex justify-between"><span>GTC 止盈 / 止蝕:</span><span class="font-mono">$${opt.primary_gtc_tp_sh} / $${opt.primary_gtc_sl_sh}</span></div>`
-        : `<div class="text-[var(--muted-foreground)]">此標的目前未有符合 &le;$360 細倉預算且 R:R &ge;1.2x 之買方價差。</div>`;
+    function renderRecord() {
+      const pf = PORT_BT || {};
+      document.getElementById("chartSub").textContent =
+        `${pf.start_date || ''} 至 ${pf.end_date || ''}（5 相位平均 · 基準滑點 $${fmt(pf.baseline_slippage_sh ?? 0.04, 2)}/股）`;
 
-      document.getElementById("diagBanner").innerHTML = `<span class="font-semibold">${r.s} 多空診斷：</span>${am.text}（Alpha P${fmt(r.ap,0)} · 殘差動能 Z=${fmt(r.zm,2)} · 下次財報 ${r.ed || 'ETF零財報地雷'}）`;
+      document.getElementById("simpleMetricsGrid").innerHTML = [
+        ["2 年總回報", `${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%`, `終值 $${fmt(pf.ending_equity ?? 0, 0)}`, "var(--mint)"],
+        ["最大回撤", `${fmt(pf.portfolio_max_dd_pct ?? 0, 1)}%`, `標普 ${fmt(pf.spy_max_dd_pct ?? 0, 1)}%`, "var(--accent)"],
+        ["交易勝率", `${fmt(pf.spread_win_rate_pct ?? 0, 1)}%`, `均 ${pf.total_spreads_traded ?? 0} 筆`, "#ec4899"],
+        ["平均期權佔比", `${fmt(pf.avg_exposure_pct ?? 0, 1)}%`, "其餘現金收息", "#0ea5e9"],
+      ].map(([k, v, s, col]) => `
+        <div class="glass-card" style="padding:13px;text-align:center;">
+          <div style="font-size:11px;color:var(--ink-muted);font-weight:700;">${k}</div>
+          <div class="mono" style="font-size:20px;font-weight:900;color:${col};margin-top:3px;">${v}</div>
+          <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${s}</div>
+        </div>`).join("");
+
+      const coh = pf.cohort_returns_pct || {};
+      const st = pf.stress_tests || {};
+      document.getElementById("stressTestPanel").innerHTML = `
+        <div style="font-size:12px;color:var(--ink-muted);" class="mono">
+          週一至五相位：${Object.entries(coh).map(([d, v]) => `${d} ${v >= 0 ? '+' : ''}${fmt(v, 1)}%`).join(" · ")}
+        </div>
+        <div style="font-size:12px;" class="mono">
+          盈虧歸因：利息 <b>$${fmt(pf.avg_cash_interest_usd ?? 0, 0)}</b> · Bull <b>$${fmt(pf.avg_bull_pnl_usd ?? 0, 0)}</b> · Bear <b>$${fmt(pf.avg_bear_pnl_usd ?? 0, 0)}</b>
+        </div>
+        <div class="grid-5" style="font-size:11px;">
+          ${[
+            ["$0.02 滑點", st.slip_002],
+            ["$0.04 基準", st.slip_004],
+            ["$0.06 保守", st.slip_006],
+            ["$0.10 壓力", st.slip_010],
+            ["純收市價", st.close_only_004],
+          ].map(([lbl, o]) => `
+            <div class="stat-mini mono">
+              <div style="color:var(--ink-muted);">${lbl}</div>
+              <div style="font-weight:800;margin-top:2px;">${o ? `${o.return_pct >= 0 ? '+' : ''}${fmt(o.return_pct, 1)}%` : '—'}</div>
+            </div>`).join("")}
+        </div>`;
+
+      const cats = (CATALYSTS || []).filter(c => c.symbol !== "MACRO/SPY").slice(0, 6);
+      document.getElementById("catSimpleWrap").innerHTML = cats.length
+        ? cats.map(c => `<div style="padding:9px 11px;border-radius:12px;background:var(--surface-soft);"><b class="mono">${c.symbol}</b> · ${c.earnings_date ? '財報 ' + c.earnings_date : (c.dividend_amount || '')} — <span style="color:var(--ink-muted);">${c.summary || ''}</span></div>`).join("")
+        : `<div style="color:var(--ink-muted);">暫無迫近特別事件。</div>`;
     }
 
-    const canvas = document.getElementById("mainCanvas");
+    // Smooth Colorful 2Y Equity Chart
+    const canvas = document.getElementById("eqCanvas");
     const ctx = canvas.getContext("2d");
-
-    function drawChart() {
+    function drawEqChart() {
+      const cv = (PORT_BT && PORT_BT.curve) || [];
+      if (!cv.length) return;
       const wrap = document.getElementById("chartWrap");
       const rect = wrap.getBoundingClientRect();
-      if (rect.width < 10 || rect.height < 10) return;
+      if (rect.width < 20 || rect.height < 20) return;
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const W = rect.width, H = rect.height;
-      const pad = { top: 18, right: 64, bottom: 26, left: 12 };
-      const plotW = W - pad.left - pad.right, plotH = H - pad.top - pad.bottom;
+      const pad = { top: 16, right: 56, bottom: 26, left: 10 };
+      const pW = W - pad.left - pad.right, pH = H - pad.top - pad.bottom;
       ctx.clearRect(0, 0, W, H);
-      const s = getComputedStyle(document.documentElement);
-      const cGet = (k, fb) => s.getPropertyValue(k).trim() || fb;
+      const vals = [...cv.map(x => x.p), ...cv.map(x => x.spy)];
+      const minV = Math.min(...vals) * 0.97, maxV = Math.max(...vals) * 1.02;
+      const xFor = i => pad.left + (i / Math.max(1, cv.length - 1)) * pW;
+      const yFor = v => pad.top + ((maxV - v) / Math.max(1, maxV - minV)) * pH;
+      const dark = document.body.classList.contains("theme-dark");
 
-      if (chartMode === "portfolio" && PORT_BT && PORT_BT.curve && PORT_BT.curve.length) {
-        const cv = PORT_BT.curve;
-        const vals = [...cv.map(x => x.p), ...cv.map(x => x.spy)];
-        let minV = Math.min(...vals) * 0.98, maxV = Math.max(...vals) * 1.02;
-        const xFor = i => pad.left + (i / Math.max(1, cv.length - 1)) * plotW;
-        const yFor = v => pad.top + ((maxV - v) / Math.max(1, maxV - minV)) * plotH;
-        ctx.font = "11px ui-monospace, monospace";
-        for (let g = 0; g <= 4; g++) {
-          const val = minV + (g / 4) * (maxV - minV), y = yFor(val);
-          ctx.strokeStyle = cGet("--border", "#374151"); ctx.globalAlpha = 0.4;
-          ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W - pad.right, y); ctx.stroke();
-          ctx.globalAlpha = 1; ctx.fillStyle = cGet("--muted-foreground", "#9ca3af");
-          ctx.fillText("$" + Math.round(val), W - pad.right + 6, y + 3);
-        }
-        const plot = (key, col, lw) => {
-          ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
-          cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt[key]); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
-          ctx.stroke(); ctx.restore();
-        };
-        plot("spy", cGet("--chart-2", "#f59e0b"), 1.8);
-        plot("p", cGet("--success", "#10b981"), 2.6);
-        return;
-      }
-
-      const ser = SERIES[selectedSymbol];
-      if (!ser) return;
-      const allV = [...ser.c, ...ser.m50, ...ser.m200].filter(v => v !== null);
-      let minV = Math.min(...allV) * 0.98, maxV = Math.max(...allV) * 1.02;
-      const xFor = i => pad.left + (i / Math.max(1, ser.d.length - 1)) * plotW;
-      const yFor = v => pad.top + ((maxV - v) / Math.max(0.1, maxV - minV)) * plotH;
       ctx.font = "11px ui-monospace, monospace";
-      for (let g = 0; g <= 4; g++) {
-        const val = minV + (g / 4) * (maxV - minV), y = yFor(val);
-        ctx.strokeStyle = cGet("--border", "#374151"); ctx.globalAlpha = 0.4;
+      for (let g = 0; g <= 3; g++) {
+        const val = minV + (g / 3) * (maxV - minV), y = yFor(val);
+        ctx.strokeStyle = dark ? "rgba(196,181,253,0.18)" : "rgba(124,58,237,0.12)";
         ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W - pad.right, y); ctx.stroke();
-        ctx.globalAlpha = 1; ctx.fillStyle = cGet("--muted-foreground", "#9ca3af");
-        ctx.fillText(val.toFixed(1), W - pad.right + 6, y + 3);
+        ctx.fillStyle = dark ? "#c4b5fd" : "#5b587a";
+        ctx.fillText("$" + Math.round(val), W - pad.right + 6, y + 4);
       }
-      const plotArr = (arr, col, lw) => {
-        ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
-        let st = false;
-        arr.forEach((v, i) => { if (v === null) return; const x = xFor(i), y = yFor(v); if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y); });
-        ctx.stroke(); ctx.restore();
-      };
-      plotArr(ser.m200, cGet("--chart-4", "#06b6d4"), 1.5);
-      plotArr(ser.m50, cGet("--chart-2", "#f59e0b"), 1.8);
-      plotArr(ser.c, cGet("--chart-1", "#3b82f6"), 2.4);
-    }
-    new ResizeObserver(drawChart).observe(document.getElementById("chartWrap"));
 
-    // TAB 4: 72-Asset Bidirectional Screener
-    function renderTable() {
-      const q = document.getElementById("searchInput").value.trim().toLowerCase();
-      const at = document.getElementById("assetTypeFilter").value;
-      const st = document.getElementById("statusFilter").value;
+      // SPY line
+      ctx.save();
+      ctx.strokeStyle = "#06b6d4"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
+      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.spy); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+      ctx.stroke(); ctx.restore();
 
-      let list = ROWS.filter(r => {
-        if (at === "ETF" && !r.etf) return false;
-        if (at === "STOCK" && r.etf) return false;
-        if (st !== "ALL" && r.act !== st) return false;
-        if (q && !(r.s.toLowerCase().includes(q) || r.n.toLowerCase().includes(q) || r.sec.toLowerCase().includes(q))) return false;
-        return true;
-      });
-      list.sort((a, b) => {
-        const av = a[sortKey] ?? -999999, bv = b[sortKey] ?? -999999;
-        if (typeof av === "string") return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
-        return sortAsc ? av - bv : bv - av;
-      });
-      document.getElementById("tableCount").textContent = `顯示 ${list.length} / ${ROWS.length} 隻美股與 ETF`;
-      const tbody = document.getElementById("screenerBody");
-      tbody.innerHTML = "";
-      list.forEach(r => {
-        const am = actionMeta(r.act);
-        const tr = document.createElement("tr");
-        tr.className = "hover:bg-[var(--secondary)] cursor-pointer transition-colors";
-        tr.innerHTML = `
-          <td class="py-2 px-2 font-bold">${r.s} ${r.etf ? '<span class="text-[10px] px-1 rounded bg-[var(--secondary)] text-[var(--primary)]">ETF</span>' : ''}<div class="text-xs font-sans font-normal text-[var(--muted-foreground)]">${r.n} · ${r.sec}</div></td>
-          <td class="py-2 px-2"><span class="px-2 py-0.5 rounded-full text-xs font-sans font-semibold ${am.cls}">${am.text}</span></td>
-          <td class="py-2 px-2 text-right font-semibold">$${fmt(r.c)}</td>
-          <td class="py-2 px-2 text-right font-bold ${r.ap >= 70 ? 'text-[var(--success)]' : r.ap <= 30 ? 'text-[var(--error)]' : ''}">P${fmt(r.ap, 0)}</td>
-          <td class="py-2 px-2 text-right ${r.zm >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${r.zm >= 0 ? '+' : ''}${fmt(r.zm, 2)}</td>
-          <td class="py-2 px-2 text-right">${r.etf ? 'ETF中性' : (r.zq >= 0 ? '+' : '') + fmt(r.zq, 2)}</td>
-          <td class="py-2 px-2 text-right">${r.rs}</td>
-          <td class="py-2 px-2 text-right ${r.p50 >= 0 ? 'text-[var(--success)]' : 'text-[var(--error)]'}">${r.p50 >= 0 ? '+' : ''}${fmt(r.p50)}%</td>
-          <td class="py-2 px-2 text-right">${fmt(r.yz, 1)}%</td>
-          <td class="py-2 px-2 text-right">${fmt(r.rsi, 1)}</td>
-          <td class="py-2 px-2 font-sans text-xs text-[var(--muted-foreground)]">${r.etf ? '<span class="text-[var(--success)]">全年零財報</span>' : (r.ed || '待定')}</td>`;
-        tr.addEventListener("click", () => { chartMode = "price"; selectStock(r.s); setTab("overview"); setChartMode("price"); });
-        tbody.appendChild(tr);
-      });
+      // Barbell gradient area
+      const areaGrad = ctx.createLinearGradient(0, pad.top, 0, H - pad.bottom);
+      areaGrad.addColorStop(0, "rgba(236,72,153,0.28)");
+      areaGrad.addColorStop(1, "rgba(124,58,237,0.02)");
+      ctx.beginPath();
+      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.p); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+      ctx.lineTo(xFor(cv.length - 1), H - pad.bottom);
+      ctx.lineTo(xFor(0), H - pad.bottom);
+      ctx.closePath();
+      ctx.fillStyle = areaGrad;
+      ctx.fill();
+
+      // Barbell vibrant stroke
+      const lnGrad = ctx.createLinearGradient(pad.left, 0, W - pad.right, 0);
+      lnGrad.addColorStop(0, "#7c3aed"); lnGrad.addColorStop(1, "#ec4899");
+      ctx.beginPath();
+      ctx.strokeStyle = lnGrad; ctx.lineWidth = 3;
+      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.p); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+      ctx.stroke();
+
+      // X dates
+      ctx.fillStyle = dark ? "#c4b5fd" : "#5b587a";
+      ctx.fillText(cv[0].d.slice(2, 7), pad.left, H - 8);
+      ctx.fillText(cv[cv.length - 1].d.slice(2, 7), W - pad.right - 36, H - 8);
     }
-    ["searchInput", "assetTypeFilter", "statusFilter"].forEach(id => {
-      document.getElementById(id).addEventListener("input", renderTable);
-      document.getElementById(id).addEventListener("change", renderTable);
+    canvas.addEventListener("mousemove", (ev) => {
+      const cv = (PORT_BT && PORT_BT.curve) || [];
+      if (!cv.length) return;
+      const rect = canvas.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - 10) / Math.max(1, rect.width - 66)));
+      const pt = cv[Math.round(frac * (cv.length - 1))];
+      const tip = document.getElementById("chartTip");
+      tip.classList.remove("hidden");
+      tip.innerHTML = `<b>${pt.d}</b><br/>槓鈴 $${fmt(pt.p, 0)} · SPY $${fmt(pt.spy, 0)}`;
     });
-    document.querySelectorAll("th[data-sort]").forEach(th => {
-      th.addEventListener("click", () => {
-        const k = th.dataset.sort;
-        if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = false; }
-        renderTable();
-      });
-    });
-
-    // TAB 5: Catalysts
-    function renderCatalysts() {
-      const grid = document.getElementById("catalystGrid");
-      grid.innerHTML = "";
-      (CATALYSTS || []).forEach(c => {
-        const row = ROWS.find(x => x.s === c.symbol);
-        const am = row ? actionMeta(row.act) : { text: "宏觀政權", cls: "bg-[var(--secondary)] text-[var(--primary)]" };
-        const card = document.createElement("div");
-        card.className = "bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5";
-        card.innerHTML = `
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-base font-bold font-mono">${c.symbol}</span>
-              <span class="text-xs text-[var(--muted-foreground)]">${row ? row.n : ''}</span>
-              <span class="px-2 py-0.5 text-xs font-semibold rounded-full ${am.cls}">${am.text}</span>
-            </div>
-            <span class="text-xs font-mono text-[var(--muted-foreground)]">${c.earnings_date ? '財報 ' + c.earnings_date : (c.dividend_amount || '')}</span>
-          </div>
-          <p class="text-xs font-semibold leading-relaxed">${c.summary || ''}</p>
-          <ul class="space-y-1 text-xs text-[var(--muted-foreground)] list-disc pl-4">
-            ${(c.major_news || []).map(n => `<li>${n}</li>`).join("")}
-          </ul>`;
-        grid.appendChild(card);
-      });
-    }
+    canvas.addEventListener("mouseleave", () => document.getElementById("chartTip").classList.add("hidden"));
+    new ResizeObserver(drawEqChart).observe(document.getElementById("chartWrap"));
 
     function bootAll() {
-      renderRegimeBanner();
-      renderKPIs();
+      mountImages();
+      renderHero();
       renderPositionTracker();
-      renderBarbellTab();
-      initOptionsStudio();
-      initSelectors();
-      renderTable();
-      renderCatalysts();
-      setChartMode(chartMode);
+      renderToday();
+      renderExplore();
+      renderRecord();
+      requestAnimationFrame(drawEqChart);
     }
-
+    initTheme();
     bootAll();
-    setTab("barbell");
   </script>
 </body>
 </html>
@@ -1242,9 +994,6 @@ __DATA_INIT_BLOCK__
 
 DESKTOP_DATA_INIT = """    const DATA = __DASHBOARD_JSON__;
     const ROWS = DATA.rows || [];
-    const SERIES = DATA.series || {};
-    const EQUITY = DATA.equity || {};
-    const TRADES = DATA.trades || {};
     const CATALYSTS = DATA.catalysts || [];
     const OPTIONS = DATA.options || [];
     const REGIME = DATA.macro_regime || {};
@@ -1254,11 +1003,8 @@ DESKTOP_DATA_INIT = """    const DATA = __DASHBOARD_JSON__;
 
 MOBILE_DATA_INIT = """    let DATA = window.QuantBridge
       ? JSON.parse(window.QuantBridge.getDashboardJson())
-      : { run_date: "offline", rows: [], series: {}, equity: {}, trades: {}, catalysts: [], options: [], macro_regime: {}, portfolio_bt: {}, target_portfolio: {} };
+      : { run_date: "offline", rows: [], catalysts: [], options: [], macro_regime: {}, portfolio_bt: {}, target_portfolio: {} };
     let ROWS = DATA.rows || [];
-    let SERIES = DATA.series || {};
-    let EQUITY = DATA.equity || {};
-    let TRADES = DATA.trades || {};
     let CATALYSTS = DATA.catalysts || [];
     let OPTIONS = DATA.options || [];
     let REGIME = DATA.macro_regime || {};
@@ -1269,17 +1015,11 @@ MOBILE_DATA_INIT = """    let DATA = window.QuantBridge
       if (!window.QuantBridge) return;
       DATA = JSON.parse(window.QuantBridge.getDashboardJson());
       ROWS = DATA.rows || [];
-      SERIES = DATA.series || {};
-      EQUITY = DATA.equity || {};
-      TRADES = DATA.trades || {};
       CATALYSTS = DATA.catalysts || [];
       OPTIONS = DATA.options || [];
       REGIME = DATA.macro_regime || {};
       PORT_BT = DATA.portfolio_bt || {};
       TARGET_PORT = DATA.target_portfolio || {};
-      selectedSymbol = (ROWS[0] || { s: "SPY" }).s;
-      selectedOptSymbol = (OPTIONS[0] || { symbol: "QQQ" }).symbol;
-      chartMode = (PORT_BT && PORT_BT.curve && PORT_BT.curve.length) ? "portfolio" : "price";
       bootAll();
     };"""
 
@@ -1315,14 +1055,10 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
     options_data = safe_read_json(opt_json, default={}, logger=LOG).get("results", [])
 
     rows = []
-    equity = {}
-    trades = {}
     series = {}
-
     for _, r in sc.iterrows():
         s = str(r["symbol"])
         b = bt_map.get(s, {})
-        det = b.get("details", {})
         f = fu.loc[s] if (not fu.empty and s in fu.index) else {}
         sec = str(wl.loc[s, "sector"]) if s in wl.index else str(r.get("sector", "Other"))
         is_etf = bool(r.get("is_etf", False)) or ("ETF" in sec.upper())
@@ -1391,8 +1127,8 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "target_portfolio": target_portfolio,
         "rows": rows,
         "series": series,
-        "equity": equity,
-        "trades": trades,
+        "equity": {},
+        "trades": {},
         "catalysts": catalysts,
         "options": options_data,
     }
@@ -1409,12 +1145,14 @@ def export_dashboard(settings: dict, run_date: str | None = None) -> Path:
     atomic_write_text(reports_dir / f"dashboard_data_{date_str}.json", json_str, encoding="utf-8")
     atomic_write_text(reports_dir / "dashboard_data_latest.json", json_str, encoding="utf-8")
 
+    desktop_imgs = _load_desktop_img_map()
     desktop_init = DESKTOP_DATA_INIT.replace("__DASHBOARD_JSON__", json_str)
     desktop_html = (
         HTML_TEMPLATE.replace("__RUN_DATE__", date_str)
-        .replace("__TAILWIND_SRC__", "https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js")
-        .replace("__EXTRA_HEAD__", "")
+        .replace("__EXTRA_HEAD__", COLORFUL_CSS)
+        .replace("__DEFAULT_THEME__", "theme-light")
         .replace("__DATA_INIT_BLOCK__", desktop_init)
+        .replace("__IMG_MAP_JSON__", json.dumps(desktop_imgs))
     )
     html_path = reports_dir / f"dashboard_{date_str}.html"
     atomic_write_text(html_path, desktop_html, encoding="utf-8")
@@ -1424,9 +1162,10 @@ def export_dashboard(settings: dict, run_date: str | None = None) -> Path:
     if android_assets.exists():
         mobile_html = (
             HTML_TEMPLATE.replace("__RUN_DATE__", "Live Sync")
-            .replace("__TAILWIND_SRC__", "tailwindcss.min.js")
-            .replace("__EXTRA_HEAD__", MOBILE_DARK_STYLE)
+            .replace("__EXTRA_HEAD__", COLORFUL_CSS)
+            .replace("__DEFAULT_THEME__", "theme-light")
             .replace("__DATA_INIT_BLOCK__", MOBILE_DATA_INIT)
+            .replace("__IMG_MAP_JSON__", json.dumps(MOBILE_IMG_MAP))
         )
         atomic_write_text(android_assets / "mobile_dashboard.html", mobile_html, encoding="utf-8")
         atomic_write_text(android_assets / "seed_dashboard_data.json", json_str, encoding="utf-8")
@@ -1435,14 +1174,14 @@ def export_dashboard(settings: dict, run_date: str | None = None) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build v5 US Barbell Asymmetric Debit Spread HTML/JSON dashboard.")
+    parser = argparse.ArgumentParser(description="Build colorful simplified QuantPulse v5.2 HTML/JSON dashboard.")
     parser.add_argument("--config", default=None)
     parser.add_argument("--date", default=None)
     args = parser.parse_args()
 
     settings = load_settings(args.config)
     out = export_dashboard(settings, run_date=args.date)
-    print(f"Generated v5 Barbell HTML dashboard: {out} ({out.stat().st_size:,} bytes)")
+    print(f"Generated colorful QuantPulse dashboard: {out} ({out.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":
