@@ -248,8 +248,9 @@ COLORFUL_CSS = """  <style>
       box-shadow: var(--shadow);
     }
     .crew-img {
-      width: 108px;
-      height: 108px;
+      width: 100%;
+      max-width: 208px;
+      aspect-ratio: 1 / 1;
       border-radius: 22px;
       object-fit: cover;
       object-position: center top;
