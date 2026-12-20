@@ -16,6 +16,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.backtest.engine import build_live_barbell_portfolio, run_batch_backtest
+from src.charts.analytics import analyze_candles, compute_channel_lines
+from src.charts.short_selling import _get_tw_short_data, _get_us_short_data
 from src.collectors.auto_catalysts import build_auto_catalysts
 from src.config_loader import load_settings
 from src.dashboard.build_dashboard import export_dashboard
@@ -327,14 +329,44 @@ def verify_pipeline_e2e_v52() -> None:
         picked_syms = [a["symbol"] for a in t1_port["allocations"]]
         assert picked_syms == ["LEAD1"], f"Expected strictly TIER_1 ['LEAD1'], got {picked_syms}"
 
-        # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings
+        # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings + integrated charts
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
         assert "v5.2" in html_txt
         assert "220 筆雙向價差勝率" not in html_txt
         assert "9792" not in html_txt
         assert "quantpulse_positions_" in html_txt
-        print(f"[PASS] Full v5.2 E2E (Screener, 5-Cohort Backtest, Catalysts, Dashboard) verified.")
+        assert "tab-chart" in html_txt
+        latest_json = json.loads((Path(settings["paths"]["reports_dir"]) / "dashboard_data_latest.json").read_text(encoding="utf-8"))
+        assert "LEAD1" in latest_json.get("charts", {}), "Integrated charts payload missing LEAD1"
+        print(f"[PASS] Full v5.2 E2E (Screener, 5-Cohort Backtest, Catalysts, Dashboard + Charts) verified.")
+
+
+def verify_charts_module_fixes() -> None:
+    # 1) Log-space channel handles 10x parabolic growth cleanly without negative lower rail
+    exp_candles = [
+        {"time": f"2026-01-{i+1:02d}", "open": 10.0 * (1.06 ** i), "high": 10.3 * (1.06 ** i), "low": 9.8 * (1.06 ** i), "close": 10.1 * (1.06 ** i), "volume": 1_000_000}
+        for i in range(40)
+    ]
+    ch_log = compute_channel_lines(exp_candles, use_log=True)
+    assert ch_log["available"] and ch_log["scale_used"] == "log"
+    assert ch_log["lower"]["start"] > 0 and ch_log["r_squared"] > 0.98, ch_log
+    ind = analyze_candles(exp_candles, interval="1d", fib_scale="log")
+    assert ind["channel"]["scale_used"] == "log" and ind["fibonacci"]["scale_used"] == "log"
+
+    # 2) TWSE short ratio sanity guard rejects >100% partial-volume distortion
+    with patch("src.charts.short_selling._load_twse_table", return_value={"date": "2026-12-18", "rows": {"2330": {"name": "TSMC", "margin_short_sell": 5000, "margin_short_balance": 20000, "sbl_short_sell": 5000, "sbl_short_balance": 30000}}}):
+        tw_bad = _get_tw_short_data("2330.TW", day_volume=500)
+        assert tw_bad["short_ratio_pct"] is None, f"Expected >100% TWSE ratio to be guarded as None, got {tw_bad}"
+
+    # 3) FINRA daily short volume >=55% alone MUST NOT trigger bearish squeeze alert when float short % is low
+    with (
+        patch("src.charts.short_selling._load_finra_recent", return_value={"dates": ["2026-12-18"], "by_symbol": {"AAPL": [{"date": "2026-12-18", "short_volume": 600, "total_volume": 1000, "short_ratio_pct": 60.0}]}}),
+        patch("src.charts.short_selling._get_yahoo_short_interest", return_value={"shares_short": 100, "short_pct_of_float": 0.8}),
+    ):
+        us_mm = _get_us_short_data("AAPL")
+        assert us_mm["pressure_bias"] != "bearish", f"FINRA market-maker ratio wrongly flagged bearish: {us_mm}"
+    print("[PASS] Charts module fixes (log channel, TWSE >100% guard, FINRA wording) verified.")
 
 
 if __name__ == "__main__":
@@ -343,4 +375,5 @@ if __name__ == "__main__":
     verify_macro_regime_vix_deescalation()
     verify_double_barrier_and_no_flip()
     verify_pipeline_e2e_v52()
+    verify_charts_module_fixes()
     print("ALL V5.2 VERIFICATION CHECKS PASSED.")

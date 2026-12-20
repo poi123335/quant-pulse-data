@@ -25,6 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.charts.analytics import compute_channel_lines, compute_elliott_wave, compute_fibonacci
 from src.config_loader import load_settings, resolve_path
 from src.regime.macro_regime import evaluate_live_macro_regime
 from src.storage.db import QuantStorage
@@ -368,10 +369,11 @@ __EXTRA_HEAD__
     <!-- Position Alert Toast (shown only when user has saved positions) -->
     <section id="posAlertBanner" class="hidden glass-card" style="padding:12px 15px;font-size:12px;"></section>
 
-    <!-- 3 Clean Colorful Tabs -->
+    <!-- 4 Clean Colorful Tabs -->
     <nav class="tab-bar" id="tabBar">
       <button data-tab="today" class="tab-btn active">🌸 今日行動</button>
       <button data-tab="explore" class="tab-btn">🔎 更多候選</button>
+      <button data-tab="chart" class="tab-btn">📈 圖表分析</button>
       <button data-tab="record" class="tab-btn">📊 成績單 &amp; 導航團</button>
     </nav>
 
@@ -450,7 +452,43 @@ __EXTRA_HEAD__
       </details>
     </section>
 
-    <!-- TAB 3: Track Record & Anime Guide Crew Intro -->
+    <!-- TAB 3: Interactive Technical Stock Chart (Elliott Wave + Channel + Fib + MACD + RSI) -->
+    <section id="tab-chart" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="glass-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select id="tcSymSelect" class="mono" style="font-weight:800;font-size:14px;padding:6px 10px;"></select>
+            <span id="tcQuoteTag" class="mono" style="font-size:13px;font-weight:800;"></span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;" id="tcQuickChips"></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;" id="tcLayerToggles">
+            <button data-layer="ma" class="pill-btn active tc-layer-btn">MA均線</button>
+            <button data-layer="ew" class="pill-btn active tc-layer-btn">波浪</button>
+            <button data-layer="ch" class="pill-btn active tc-layer-btn">通道</button>
+            <button data-layer="fib" class="pill-btn active tc-layer-btn">黃金分割</button>
+            <button data-layer="vol" class="pill-btn active tc-layer-btn">量</button>
+            <button data-layer="macd" class="pill-btn active tc-layer-btn">MACD</button>
+            <button data-layer="rsi" class="pill-btn active tc-layer-btn">RSI</button>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button id="tcLogBtn" class="pill-btn">對數座標</button>
+            <button id="tcColorBtn" class="pill-btn">綠升紅跌</button>
+            <button id="tcResetBtn" class="pill-btn">重置縮放</button>
+          </div>
+        </div>
+        <div id="tcHud" class="mono" style="font-size:11px;color:var(--ink-muted);display:flex;gap:10px;flex-wrap:wrap;padding:6px 10px;border-radius:10px;background:var(--surface-soft);"></div>
+        <div id="tcWrap" style="position:relative;width:100%;height:430px;border-radius:14px;overflow:hidden;border:1px solid var(--line);touch-action:none;">
+          <canvas id="tcCanvas" style="width:100%;height:100%;display:block;cursor:crosshair;"></canvas>
+        </div>
+        <div style="font-size:11px;color:var(--ink-muted);">離線日線圖表（72 隻美股／ETF 近 120 交易日）· 滾輪／雙指縮放、拖曳平移；如需 <b>日內 5 分／週／月／年線＋港美台即時沽空</b>，執行 <span class="mono">scripts\start_chart_server.ps1</span>。</div>
+      </div>
+
+      <div class="grid-3" id="tcAnalysisCards"></div>
+    </section>
+
+    <!-- TAB 4: Track Record & Anime Guide Crew Intro -->
     <section id="tab-record" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:14px;">
       <!-- Meet the 3 Anime Guides (Introduction Section!) -->
       <div class="glass-card" style="padding:16px;">
@@ -560,6 +598,7 @@ __DATA_INIT_BLOCK__
         btn.classList.toggle("active", btn.dataset.tab === id);
       });
       if (id === "record") requestAnimationFrame(drawEqChart);
+      if (id === "chart") requestAnimationFrame(drawTcChart);
     }
     document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
     document.getElementById("headerPosBtn").addEventListener("click", () => {
@@ -817,6 +856,7 @@ __DATA_INIT_BLOCK__
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${o.primary_legs}</div>
               </div>
+              <button class="pill-btn exp-chart" style="font-weight:700;" title="睇圖表分析">📈</button>
               <button class="pill-btn exp-track" style="font-weight:800;">＋記倉</button>
             </div>
             <div class="grid-4" style="font-size:11px;">
@@ -825,6 +865,7 @@ __DATA_INIT_BLOCK__
               <div class="stat-mini"><div style="color:var(--ink-muted);">GTC止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${o.primary_gtc_tp_sh}</div></div>
               <div class="stat-mini"><div style="color:var(--ink-muted);">歷史勝率</div><div class="mono" style="font-weight:800;">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%</div></div>
             </div>`;
+          card.querySelector(".exp-chart").addEventListener("click", () => openStockChart(o.symbol));
           card.querySelector(".exp-track").addEventListener("click", () => {
             addTrackedPosition({
               symbol: o.symbol, strategy: o.rec_strategy, expiry: o.expiry, roll_exit_date: o.roll_exit_date,
@@ -976,6 +1017,445 @@ __DATA_INIT_BLOCK__
     canvas.addEventListener("mouseleave", () => document.getElementById("chartTip").classList.add("hidden"));
     new ResizeObserver(drawEqChart).observe(document.getElementById("chartWrap"));
 
+    // ==================== INTEGRATED TECHNICAL CHART ENGINE (Offline v5.3) ====================
+    const CHARTS = DATA.charts || {};
+    const tcState = {
+      sym: "SPY",
+      layers: { ma: true, ew: true, ch: true, fib: true, vol: true, macd: true, rsi: true },
+      log: false,
+      asiaColors: false,
+      vStart: 0, vEnd: 120,
+      hoverIdx: null, mouseX: null, mouseY: null,
+      dragging: false, dragX: 0, dragS: 0, dragE: 0,
+      pinchDist: null,
+      indCache: {},
+    };
+    const tcCanvas = document.getElementById("tcCanvas");
+    const tcCtx = tcCanvas.getContext("2d");
+
+    function escHtml(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function tcSma(arr, p) {
+      const out = new Array(arr.length).fill(null);
+      let sum = 0;
+      for (let i = 0; i < arr.length; i++) {
+        sum += arr[i];
+        if (i >= p) sum -= arr[i - p];
+        if (i >= p - 1) out[i] = sum / p;
+      }
+      return out;
+    }
+    function tcEma(arr, p) {
+      const out = [];
+      const a = 2 / (p + 1);
+      let e = arr[0] || 0;
+      for (let i = 0; i < arr.length; i++) {
+        e = i === 0 ? arr[i] : a * arr[i] + (1 - a) * e;
+        out.push(e);
+      }
+      return out;
+    }
+    function tcRsi(closes, p) {
+      const n = closes.length, out = new Array(n).fill(null);
+      if (n <= p) return out;
+      let ag = 0, al = 0;
+      for (let i = 1; i <= p; i++) { const d = closes[i] - closes[i - 1]; if (d > 0) ag += d; else al -= d; }
+      ag /= p; al /= p;
+      out[p] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+      for (let i = p + 1; i < n; i++) {
+        const d = closes[i] - closes[i - 1];
+        ag = (ag * (p - 1) + (d > 0 ? d : 0)) / p;
+        al = (al * (p - 1) + (d < 0 ? -d : 0)) / p;
+        out[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+      }
+      return out;
+    }
+    function getTcData(sym) {
+      const raw = CHARTS[sym];
+      if (!raw || !raw.b || !raw.b.length) return null;
+      if (tcState.indCache[sym]) return tcState.indCache[sym];
+      const bars = raw.b;
+      const cl = bars.map(x => x[4]), vl = bars.map(x => x[5]);
+      const e12 = tcEma(cl, 12), e26 = tcEma(cl, 26);
+      const dif = e12.map((v, i) => v - e26[i]);
+      const dea = tcEma(dif, 9);
+      const hist = dif.map((v, i) => v - dea[i]);
+      const built = {
+        bars, ew: raw.ew || {}, ch: raw.ch || {}, fib: raw.fib || {},
+        ma5: tcSma(cl, 5), ma10: tcSma(cl, 10), ma20: tcSma(cl, 20), ma60: tcSma(cl, 60),
+        vma5: tcSma(vl, 5), vma20: tcSma(vl, 20),
+        dif, dea, hist, rsi14: tcRsi(cl, 14), rsi6: tcRsi(cl, 6),
+      };
+      tcState.indCache[sym] = built;
+      return built;
+    }
+    function tcColors() {
+      const dark = document.body.classList.contains("theme-dark");
+      return {
+        dark,
+        bg: dark ? "#18163a" : "#ffffff",
+        grid: dark ? "rgba(196,181,253,0.12)" : "rgba(124,58,237,0.09)",
+        ink: dark ? "#f8fafc" : "#1e1b4b",
+        muted: dark ? "#c4b5fd" : "#5b587a",
+        up: tcState.asiaColors ? "#ef4444" : "#10b981",
+        down: tcState.asiaColors ? "#10b981" : "#f43f5e",
+        wave: "#8b5cf6", ch: "#3b82f6", fib: "#f59e0b", accent: "#ec4899",
+      };
+    }
+    function initTcControls() {
+      const syms = Object.keys(CHARTS).sort();
+      const sel = document.getElementById("tcSymSelect");
+      sel.innerHTML = syms.map(s => `<option value="${escHtml(s)}">${escHtml(s)}</option>`).join("");
+      if (!CHARTS[tcState.sym] && syms.length) tcState.sym = syms[0];
+      sel.value = tcState.sym;
+      const picks = ((TARGET_PORT && TARGET_PORT.allocations) || []).map(a => a.symbol);
+      const quick = [...new Set([...picks, "SPY", "QQQ", "IWM", "NVDA", "AAPL", "TSLA", "COST"])].filter(s => CHARTS[s]).slice(0, 7);
+      const qc = document.getElementById("tcQuickChips");
+      qc.innerHTML = quick.map(s => `<button data-sym="${escHtml(s)}" class="pill-btn tc-quick-btn ${s === tcState.sym ? 'active' : ''}">${escHtml(s)}</button>`).join("");
+      qc.querySelectorAll(".tc-quick-btn").forEach(btn => btn.addEventListener("click", () => selectTcSym(btn.dataset.sym)));
+      renderTcCards();
+    }
+    function selectTcSym(sym) {
+      if (!CHARTS[sym]) return;
+      tcState.sym = sym;
+      document.getElementById("tcSymSelect").value = sym;
+      document.querySelectorAll(".tc-quick-btn").forEach(b => b.classList.toggle("active", b.dataset.sym === sym));
+      resetTcZoom();
+      renderTcCards();
+      requestAnimationFrame(drawTcChart);
+    }
+    function openStockChart(sym) {
+      setTab("chart");
+      if (CHARTS[sym]) selectTcSym(sym);
+    }
+    function resetTcZoom() {
+      const d = getTcData(tcState.sym);
+      if (!d) return;
+      tcState.vStart = -0.5;
+      tcState.vEnd = d.bars.length - 1 + Math.max(4, Math.round(d.bars.length * 0.08));
+      tcState.hoverIdx = null;
+    }
+    function clampTcZoom() {
+      const d = getTcData(tcState.sym);
+      if (!d) return;
+      const n = d.bars.length;
+      const maxR = n + Math.max(6, Math.round(n * 0.16));
+      const span = Math.max(Math.min(12, n), Math.min(n + 24, tcState.vEnd - tcState.vStart));
+      if (tcState.vStart < -2) { tcState.vStart = -2; tcState.vEnd = tcState.vStart + span; }
+      if (tcState.vEnd > maxR) { tcState.vEnd = maxR; tcState.vStart = Math.max(-2, tcState.vEnd - span); }
+    }
+    function updateTcHud(idx) {
+      const d = getTcData(tcState.sym);
+      if (!d) return;
+      const i = Math.max(0, Math.min(d.bars.length - 1, idx));
+      const b = d.bars[i];
+      const prevC = i > 0 ? d.bars[i - 1][4] : b[1];
+      const chg = prevC ? ((b[4] - prevC) / prevC) * 100 : 0;
+      const cols = tcColors();
+      const chgCol = chg >= 0 ? cols.up : cols.down;
+      document.getElementById("tcHud").innerHTML =
+        `<b>${escHtml(b[0])}</b> <span>開 <b>${fmt(b[1])}</b></span> <span>高 <b>${fmt(b[2])}</b></span> <span>低 <b>${fmt(b[3])}</b></span> <span>收 <b>${fmt(b[4])}</b></span> <span style="color:${chgCol};font-weight:800;">${chg >= 0 ? '+' : ''}${fmt(chg)}%</span>` +
+        ` <span style="color:#f59e0b;">MA5 ${d.ma5[i] ? fmt(d.ma5[i]) : '—'}</span> <span style="color:#06b6d4;">MA20 ${d.ma20[i] ? fmt(d.ma20[i]) : '—'}</span> <span style="color:#8b5cf6;">MA60 ${d.ma60[i] ? fmt(d.ma60[i]) : '—'}</span>`;
+    }
+    function renderTcCards() {
+      const d = getTcData(tcState.sym);
+      if (!d) { document.getElementById("tcAnalysisCards").innerHTML = ""; return; }
+      const last = d.bars[d.bars.length - 1];
+      const prev = d.bars.length > 1 ? d.bars[d.bars.length - 2][4] : last[1];
+      const chg = prev ? ((last[4] - prev) / prev) * 100 : 0;
+      const cols = tcColors();
+      document.getElementById("tcQuoteTag").innerHTML = `$${fmt(last[4])} <span style="color:${chg >= 0 ? cols.up : cols.down};">(${chg >= 0 ? '+' : ''}${fmt(chg)}%)</span>`;
+      updateTcHud(tcState.hoverIdx !== null ? tcState.hoverIdx : d.bars.length - 1);
+
+      const ew = d.ew || {}, ch = d.ch || {}, fib = d.fib || {};
+      const rulesHtml = (ew.rules_check || []).map(r => `<div style="font-size:11px;color:${r.passed ? 'var(--mint)' : 'var(--warn)'};">${r.passed ? '✓' : '⚠'} ${escHtml(r.rule)}</div>`).join("");
+      const fibRows = (fib.retracements || []).filter(x => [0.236, 0.382, 0.5, 0.618, 0.786].includes(x.ratio)).map(lv => {
+        const isKey = lv.ratio === 0.382 || lv.ratio === 0.618;
+        return `<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 6px;border-radius:6px;${isKey ? 'background:var(--warn-bg);font-weight:800;' : ''}"><span>${escHtml(lv.label)}</span><span class="mono">$${fmt(lv.price)}</span></div>`;
+      }).join("");
+      const clampedPos = ch.available ? Math.max(0, Math.min(100, ch.position_pct)) : 50;
+
+      document.getElementById("tcAnalysisCards").innerHTML = `
+        <div class="pick-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:14px;">🌊 艾略特波浪</b><span class="badge badge-soft">${ew.available ? escHtml(ew.confidence + '%') : '—'}</span></div>
+          <div style="font-size:13px;font-weight:800;color:var(--accent);">${escHtml(ew.current_wave || '判別中')}</div>
+          <div class="grid-2" style="font-size:11px;">
+            <div class="stat-mini"><div style="color:var(--ink-muted);">目標位</div><div class="mono" style="font-weight:800;">$${ew.target_price ? fmt(ew.target_price) : '—'}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);">失效位</div><div class="mono" style="font-weight:800;">$${ew.invalidation ? fmt(ew.invalidation) : '—'}</div></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:3px;">${rulesHtml}</div>
+        </div>
+        <div class="pick-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:14px;">📐 趨勢通道</b><span class="badge badge-soft">${ch.available ? escHtml(ch.direction) : '—'}</span></div>
+          <div style="font-size:12px;color:var(--ink-muted);">${ch.available ? `${escHtml(ch.position_note)} · R² ${ch.r_squared} · ${ch.scale_used === 'log' ? '對數' : '線性'}` : '數據不足'}</div>
+          <div style="height:8px;border-radius:999px;background:var(--surface-soft);position:relative;overflow:hidden;"><div style="width:${clampedPos}%;height:100%;background:linear-gradient(90deg,#3b82f6,#ec4899);border-radius:999px;"></div></div>
+          <div class="grid-3" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11px;">
+            <div class="stat-mini"><div style="color:var(--ink-muted);">下軌</div><div class="mono" style="font-weight:800;">$${ch.lower ? fmt(ch.lower.end) : '—'}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);">中軸</div><div class="mono" style="font-weight:800;">$${ch.mid ? fmt(ch.mid.end) : '—'}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);">上軌</div><div class="mono" style="font-weight:800;">$${ch.upper ? fmt(ch.upper.end) : '—'}</div></div>
+          </div>
+        </div>
+        <div class="pick-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:14px;">✨ 黃金分割</b><span class="badge badge-warn">${fib.available ? (fib.scale_used === 'log' ? 'Log' : 'Linear') : '—'}</span></div>
+          <div style="font-size:11px;color:var(--ink-muted);">${fib.available ? escHtml(fib.direction) : '數據不足'}</div>
+          <div style="display:flex;flex-direction:column;gap:3px;">${fibRows}</div>
+        </div>`;
+    }
+    function drawTcLine(c, arr, i0, i1, xOf, yOf, col, lw) {
+      c.beginPath(); let st = false;
+      for (let i = i0; i <= i1; i++) {
+        const v = arr[i]; if (v === null || v === undefined || !Number.isFinite(v)) continue;
+        const x = xOf(i), y = yOf(v);
+        if (!st) { c.moveTo(x, y); st = true; } else c.lineTo(x, y);
+      }
+      c.strokeStyle = col; c.lineWidth = lw; c.stroke();
+    }
+    function drawTcChart() {
+      const d = getTcData(tcState.sym);
+      if (!d) return;
+      const wrap = document.getElementById("tcWrap");
+      const rect = wrap.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const W = Math.floor(rect.width), H = Math.floor(rect.height);
+      if (tcCanvas.width !== W * dpr || tcCanvas.height !== H * dpr) { tcCanvas.width = W * dpr; tcCanvas.height = H * dpr; }
+      tcCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const C = tcColors();
+      tcCtx.fillStyle = C.bg; tcCtx.fillRect(0, 0, W, H);
+
+      const bars = d.bars, n = bars.length;
+      const padL = 8, axisR = 64, axisB = 22, plotW = Math.max(100, W - padL - axisR), totH = H - axisB;
+      const subs = [];
+      if (tcState.layers.vol) subs.push({ k: "vol", w: 0.14 });
+      if (tcState.layers.macd) subs.push({ k: "macd", w: 0.17 });
+      if (tcState.layers.rsi) subs.push({ k: "rsi", w: 0.16 });
+      const sw = subs.reduce((a, x) => a + x.w, 0), mw = Math.max(0.48, 1 - sw), norm = mw + sw;
+      const panes = { price: { x: padL, y: 0, w: plotW, h: Math.floor((totH * mw) / norm) } };
+      let py = panes.price.h;
+      subs.forEach((s, idx) => { const h = idx === subs.length - 1 ? totH - py : Math.floor((totH * s.w) / norm); panes[s.k] = { x: padL, y: py, w: plotW, h }; py += h; });
+
+      const vSpan = Math.max(4, tcState.vEnd - tcState.vStart);
+      const xOf = i => padL + ((i - tcState.vStart) / vSpan) * plotW;
+      const i0 = Math.max(0, Math.floor(tcState.vStart)), i1 = Math.min(n - 1, Math.ceil(tcState.vEnd));
+      const bw = Math.max(2, Math.min(18, Math.floor((plotW / vSpan) * 0.64)));
+
+      const pR = panes.price;
+      let pMin = Infinity, pMax = -Infinity;
+      for (let i = i0; i <= i1; i++) {
+        pMin = Math.min(pMin, bars[i][3]); pMax = Math.max(pMax, bars[i][2]);
+        if (tcState.layers.ma) [d.ma5[i], d.ma10[i], d.ma20[i], d.ma60[i]].forEach(v => { if (v > 0) { pMin = Math.min(pMin, v); pMax = Math.max(pMax, v); } });
+      }
+      if (tcState.layers.ch && d.ch && d.ch.available && (!tcState.log || d.ch.scale_used === "log")) {
+        pMin = Math.min(pMin, d.ch.lower.start, d.ch.lower.end);
+        pMax = Math.max(pMax, d.ch.upper.start, d.ch.upper.end);
+      }
+      if (!Number.isFinite(pMin) || pMax <= pMin) { pMin = bars[0][3] * 0.98; pMax = bars[0][2] * 1.02; }
+      const useLog = tcState.log && pMin > 0;
+      let yOfP, pOfY;
+      if (useLog) {
+        const lm = Math.log(pMin), lx = Math.log(pMax), lp = (lx - lm) * 0.1;
+        const em = lm - lp, ex = lx + lp;
+        pMin = Math.exp(em); pMax = Math.exp(ex);
+        yOfP = p => pR.y + 10 + ((ex - Math.log(Math.max(pMin * 0.5, p))) / (ex - em)) * (pR.h - 20);
+        pOfY = y => Math.exp(ex - ((y - (pR.y + 10)) / (pR.h - 20)) * (ex - em));
+      } else {
+        const pp = (pMax - pMin) * 0.1; pMin = Math.max(0.01, pMin - pp); pMax += pp;
+        yOfP = p => pR.y + 10 + ((pMax - p) / (pMax - pMin)) * (pR.h - 20);
+        pOfY = y => pMax - ((y - (pR.y + 10)) / (pR.h - 20)) * (pMax - pMin);
+      }
+
+      tcCtx.save(); tcCtx.beginPath(); tcCtx.rect(pR.x, pR.y, pR.w, pR.h); tcCtx.clip();
+      tcCtx.strokeStyle = C.grid; tcCtx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const pv = pMin + (g / 4) * (pMax - pMin), gy = Math.round(yOfP(pv)) + 0.5;
+        tcCtx.beginPath(); tcCtx.moveTo(pR.x, gy); tcCtx.lineTo(pR.x + pR.w, gy); tcCtx.stroke();
+      }
+      // Fibonacci
+      if (tcState.layers.fib && d.fib && d.fib.available) {
+        const fx1 = Math.max(pR.x, xOf(d.fib.start_index || 0)), fx2 = pR.x + pR.w;
+        const l382 = (d.fib.retracements || []).find(x => x.ratio === 0.382);
+        const l618 = (d.fib.retracements || []).find(x => x.ratio === 0.618);
+        if (l382 && l618) {
+          const y1 = yOfP(l382.price), y2 = yOfP(l618.price);
+          tcCtx.fillStyle = "rgba(245,158,11,0.08)"; tcCtx.fillRect(fx1, Math.min(y1, y2), fx2 - fx1, Math.abs(y2 - y1));
+        }
+        tcCtx.font = "10px ui-monospace, monospace";
+        (d.fib.retracements || []).filter(x => [0.236, 0.382, 0.5, 0.618, 0.786].includes(x.ratio)).forEach(lv => {
+          const yy = Math.round(yOfP(lv.price)) + 0.5;
+          tcCtx.save(); tcCtx.strokeStyle = lv.ratio === 0.618 ? "rgba(245,158,11,0.8)" : "rgba(245,158,11,0.35)"; tcCtx.setLineDash([4, 4]);
+          tcCtx.beginPath(); tcCtx.moveTo(fx1, yy); tcCtx.lineTo(fx2, yy); tcCtx.stroke(); tcCtx.restore();
+          tcCtx.fillStyle = C.muted; tcCtx.fillText(lv.label, pR.x + 6, yy - 2);
+        });
+      }
+      // Channel
+      if (tcState.layers.ch && d.ch && d.ch.available) {
+        const x1 = xOf(d.ch.start_index), x2 = xOf(d.ch.end_index);
+        const yu1 = yOfP(d.ch.upper.start), yu2 = yOfP(d.ch.upper.end);
+        const yl1 = yOfP(Math.max(0.01, d.ch.lower.start)), yl2 = yOfP(Math.max(0.01, d.ch.lower.end));
+        tcCtx.beginPath(); tcCtx.moveTo(x1, yu1); tcCtx.lineTo(x2, yu2); tcCtx.lineTo(x2, yl2); tcCtx.lineTo(x1, yl1); tcCtx.closePath();
+        tcCtx.fillStyle = "rgba(59,130,246,0.08)"; tcCtx.fill();
+        tcCtx.strokeStyle = C.ch; tcCtx.lineWidth = 1.3;
+        tcCtx.beginPath(); tcCtx.moveTo(x1, yu1); tcCtx.lineTo(x2, yu2); tcCtx.moveTo(x1, yl1); tcCtx.lineTo(x2, yl2); tcCtx.stroke();
+      }
+      // Candles
+      for (let i = i0; i <= i1; i++) {
+        const b = bars[i], cx = Math.round(xOf(i)), col = b[4] >= b[1] ? C.up : C.down;
+        const yH = yOfP(b[2]), yL = yOfP(b[3]), yO = yOfP(b[1]), yC = yOfP(b[4]);
+        tcCtx.strokeStyle = col; tcCtx.lineWidth = 1; tcCtx.beginPath(); tcCtx.moveTo(cx + 0.5, yH); tcCtx.lineTo(cx + 0.5, yL); tcCtx.stroke();
+        tcCtx.fillStyle = col; tcCtx.fillRect(Math.round(cx - bw / 2), Math.min(yO, yC), bw, Math.max(1.5, Math.abs(yC - yO)));
+      }
+      // MAs
+      if (tcState.layers.ma) {
+        drawTcLine(tcCtx, d.ma5, i0, i1, xOf, yOfP, "#f59e0b", 1.2);
+        drawTcLine(tcCtx, d.ma10, i0, i1, xOf, yOfP, "#ec4899", 1.2);
+        drawTcLine(tcCtx, d.ma20, i0, i1, xOf, yOfP, "#06b6d4", 1.3);
+        drawTcLine(tcCtx, d.ma60, i0, i1, xOf, yOfP, "#8b5cf6", 1.4);
+      }
+      // Elliott Wave
+      if (tcState.layers.ew && d.ew && d.ew.available && (d.ew.pivots || []).length >= 2) {
+        const pv = d.ew.pivots;
+        tcCtx.strokeStyle = C.wave; tcCtx.lineWidth = 2; tcCtx.beginPath();
+        pv.forEach((pt, idx) => { const x = xOf(pt.index), y = yOfP(pt.price); if (idx === 0) tcCtx.moveTo(x, y); else tcCtx.lineTo(x, y); });
+        tcCtx.stroke();
+        if (d.ew.projection && d.ew.projection.to_price > 0) {
+          const lx = xOf(d.ew.projection.from_index), ly = yOfP(d.ew.projection.from_price);
+          const tx = Math.min(pR.x + pR.w - 8, xOf(d.ew.projection.to_index)), ty = Math.max(pR.y + 12, Math.min(pR.y + pR.h - 12, yOfP(d.ew.projection.to_price)));
+          tcCtx.save(); tcCtx.strokeStyle = C.accent; tcCtx.setLineDash([4, 4]); tcCtx.lineWidth = 1.6;
+          tcCtx.beginPath(); tcCtx.moveTo(lx, ly); tcCtx.lineTo(tx, ty); tcCtx.stroke(); tcCtx.restore();
+          tcCtx.fillStyle = C.accent; tcCtx.beginPath(); tcCtx.arc(tx, ty, 3, 0, Math.PI * 2); tcCtx.fill();
+        }
+        tcCtx.font = "bold 10px ui-monospace, monospace";
+        pv.forEach((pt, idx) => {
+          const x = xOf(pt.index), y = yOfP(pt.price), dy = pt.type === "high" ? -14 : 16;
+          tcCtx.fillStyle = idx === pv.length - 1 ? C.accent : C.ink;
+          tcCtx.fillRect(x - 10, Math.max(pR.y + 2, Math.min(pR.y + pR.h - 16, y + dy - 9)), 20, 14);
+          tcCtx.fillStyle = C.dark && idx !== pv.length - 1 ? "#1e1b4b" : "#fff";
+          tcCtx.textAlign = "center"; tcCtx.fillText(pt.label, x, Math.max(pR.y + 12, Math.min(pR.y + pR.h - 6, y + dy + 1))); tcCtx.textAlign = "left";
+        });
+      }
+      tcCtx.restore();
+
+      // Right price axis ticks + last price pill
+      tcCtx.font = "10px ui-monospace, monospace"; tcCtx.fillStyle = C.muted;
+      for (let g = 0; g <= 4; g++) {
+        const pv = pMin + (g / 4) * (pMax - pMin), gy = yOfP(pv);
+        if (gy > pR.y + 10 && gy < pR.y + pR.h - 6) tcCtx.fillText(fmt(pv, pv >= 100 ? 1 : 2), pR.x + pR.w + 5, gy + 3);
+      }
+      const lastC = bars[n - 1][4], ly = yOfP(lastC);
+      if (ly >= pR.y + 6 && ly <= pR.y + pR.h - 6) {
+        const pTxt = fmt(lastC, lastC >= 100 ? 1 : 2), pw = Math.min(axisR - 4, Math.max(46, tcCtx.measureText(pTxt).width + 8));
+        tcCtx.fillStyle = lastC >= (bars[n - 2] ? bars[n - 2][4] : bars[n - 1][1]) ? C.up : C.down;
+        tcCtx.fillRect(pR.x + pR.w + 2, ly - 8, pw, 16);
+        tcCtx.fillStyle = "#fff"; tcCtx.fillText(pTxt, pR.x + pR.w + 5, ly + 4);
+      }
+
+      // Volume
+      if (panes.vol) {
+        const r = panes.vol; let vm = 1;
+        for (let i = i0; i <= i1; i++) vm = Math.max(vm, bars[i][5]);
+        const yV = v => r.y + r.h - 3 - (v / (vm * 1.15)) * (r.h - 14);
+        tcCtx.strokeStyle = C.grid; tcCtx.beginPath(); tcCtx.moveTo(0, r.y + 0.5); tcCtx.lineTo(W, r.y + 0.5); tcCtx.stroke();
+        for (let i = i0; i <= i1; i++) {
+          const b = bars[i], cx = Math.round(xOf(i)), yv = yV(b[5]);
+          tcCtx.fillStyle = b[4] >= b[1] ? C.up : C.down; tcCtx.globalAlpha = 0.55;
+          tcCtx.fillRect(Math.round(cx - bw / 2), yv, bw, Math.max(1, r.y + r.h - 3 - yv));
+        }
+        tcCtx.globalAlpha = 1;
+        drawTcLine(tcCtx, d.vma5, i0, i1, xOf, yV, "#f59e0b", 1.1);
+        drawTcLine(tcCtx, d.vma20, i0, i1, xOf, yV, "#06b6d4", 1.1);
+        tcCtx.fillStyle = C.muted; tcCtx.fillText("VOL", r.x + 4, r.y + 11);
+      }
+      // MACD
+      if (panes.macd) {
+        const r = panes.macd; let ma = 0.01;
+        for (let i = i0; i <= i1; i++) ma = Math.max(ma, Math.abs(d.dif[i]), Math.abs(d.dea[i]), Math.abs(d.hist[i]));
+        ma *= 1.15;
+        const yM = v => r.y + 12 + ((ma - v) / (2 * ma)) * (r.h - 18), y0 = yM(0);
+        tcCtx.strokeStyle = C.grid; tcCtx.beginPath(); tcCtx.moveTo(0, r.y + 0.5); tcCtx.lineTo(W, r.y + 0.5); tcCtx.moveTo(r.x, y0); tcCtx.lineTo(r.x + r.w, y0); tcCtx.stroke();
+        for (let i = i0; i <= i1; i++) {
+          const hv = d.hist[i], cx = Math.round(xOf(i)), yh = yM(hv);
+          tcCtx.fillStyle = hv >= 0 ? C.up : C.down; tcCtx.globalAlpha = 0.7;
+          tcCtx.fillRect(Math.round(cx - bw / 2), Math.min(y0, yh), bw, Math.max(1, Math.abs(yh - y0)));
+        }
+        tcCtx.globalAlpha = 1;
+        drawTcLine(tcCtx, d.dif, i0, i1, xOf, yM, "#f59e0b", 1.2);
+        drawTcLine(tcCtx, d.dea, i0, i1, xOf, yM, "#3b82f6", 1.2);
+        tcCtx.fillStyle = C.muted; tcCtx.fillText("MACD", r.x + 4, r.y + 11);
+      }
+      // RSI
+      if (panes.rsi) {
+        const r = panes.rsi; const yR = v => r.y + 12 + ((100 - v) / 100) * (r.h - 18);
+        tcCtx.strokeStyle = C.grid; tcCtx.beginPath(); tcCtx.moveTo(0, r.y + 0.5); tcCtx.lineTo(W, r.y + 0.5); tcCtx.stroke();
+        tcCtx.save(); tcCtx.setLineDash([3, 3]); tcCtx.strokeStyle = "rgba(239,68,68,0.4)";
+        tcCtx.beginPath(); tcCtx.moveTo(r.x, yR(70)); tcCtx.lineTo(r.x + r.w, yR(70)); tcCtx.stroke();
+        tcCtx.strokeStyle = "rgba(16,185,129,0.4)";
+        tcCtx.beginPath(); tcCtx.moveTo(r.x, yR(30)); tcCtx.lineTo(r.x + r.w, yR(30)); tcCtx.stroke(); tcCtx.restore();
+        drawTcLine(tcCtx, d.rsi6, i0, i1, xOf, yR, "#f59e0b", 1.0);
+        drawTcLine(tcCtx, d.rsi14, i0, i1, xOf, yR, "#ec4899", 1.4);
+        tcCtx.fillStyle = C.muted; tcCtx.fillText("RSI", r.x + 4, r.y + 11);
+        tcCtx.fillText("70", r.x + r.w + 5, yR(70) + 3); tcCtx.fillText("30", r.x + r.w + 5, yR(30) + 3);
+      }
+      // Bottom dates
+      tcCtx.fillStyle = C.muted; tcCtx.textAlign = "center";
+      const step = Math.max(1, Math.round(vSpan / Math.max(4, Math.floor(plotW / 80))));
+      for (let i = Math.max(0, Math.ceil(tcState.vStart / step) * step); i <= i1; i += step) {
+        const xx = xOf(i); if (xx > padL + 22 && xx < padL + plotW - 22) tcCtx.fillText(bars[i][0].slice(5), xx, totH + 15);
+      }
+      tcCtx.textAlign = "left";
+      // Crosshair
+      if (tcState.mouseX !== null && tcState.mouseX >= padL && tcState.mouseX <= padL + plotW && tcState.mouseY <= totH) {
+        const si = Math.max(0, Math.min(n - 1, Math.round(tcState.vStart + ((tcState.mouseX - padL) / plotW) * vSpan)));
+        const sx = Math.round(xOf(si)) + 0.5;
+        tcCtx.save(); tcCtx.strokeStyle = C.muted; tcCtx.globalAlpha = 0.5; tcCtx.setLineDash([4, 4]);
+        tcCtx.beginPath(); tcCtx.moveTo(sx, 0); tcCtx.lineTo(sx, totH); tcCtx.moveTo(padL, tcState.mouseY); tcCtx.lineTo(padL + plotW, tcState.mouseY); tcCtx.stroke(); tcCtx.restore();
+      }
+    }
+    document.getElementById("tcSymSelect").addEventListener("change", (e) => selectTcSym(e.target.value));
+    document.querySelectorAll(".tc-layer-btn").forEach(btn => btn.addEventListener("click", () => {
+      const k = btn.dataset.layer; tcState.layers[k] = !tcState.layers[k]; btn.classList.toggle("active", tcState.layers[k]); drawTcChart();
+    }));
+    document.getElementById("tcLogBtn").addEventListener("click", (e) => { tcState.log = !tcState.log; e.target.classList.toggle("active", tcState.log); drawTcChart(); });
+    document.getElementById("tcColorBtn").addEventListener("click", (e) => { tcState.asiaColors = !tcState.asiaColors; e.target.textContent = tcState.asiaColors ? "紅升綠跌" : "綠升紅跌"; renderTcCards(); drawTcChart(); });
+    document.getElementById("tcResetBtn").addEventListener("click", () => { resetTcZoom(); drawTcChart(); });
+    tcCanvas.addEventListener("wheel", (e) => {
+      const d = getTcData(tcState.sym); if (!d) return;
+      e.preventDefault();
+      const rect = tcCanvas.getBoundingClientRect(), plotW = Math.max(100, rect.width - 72);
+      const r = Math.max(0, Math.min(1, (e.clientX - rect.left - 8) / plotW));
+      const sp = tcState.vEnd - tcState.vStart, anc = tcState.vStart + r * sp;
+      const nsp = Math.max(Math.min(12, d.bars.length), Math.min(d.bars.length + 24, sp * (e.deltaY > 0 ? 1.15 : 0.86)));
+      tcState.vStart = anc - r * nsp; tcState.vEnd = tcState.vStart + nsp; clampTcZoom(); drawTcChart();
+    }, { passive: false });
+    tcCanvas.addEventListener("pointerdown", (e) => { tcState.dragging = true; tcState.dragX = e.clientX; tcState.dragS = tcState.vStart; tcState.dragE = tcState.vEnd; tcCanvas.setPointerCapture(e.pointerId); });
+    tcCanvas.addEventListener("pointermove", (e) => {
+      const d = getTcData(tcState.sym); if (!d) return;
+      const rect = tcCanvas.getBoundingClientRect(), plotW = Math.max(100, rect.width - 72);
+      if (tcState.dragging) {
+        const shift = (-(e.clientX - tcState.dragX) / plotW) * (tcState.dragE - tcState.dragS);
+        tcState.vStart = tcState.dragS + shift; tcState.vEnd = tcState.dragE + shift; clampTcZoom();
+      }
+      tcState.mouseX = e.clientX - rect.left; tcState.mouseY = e.clientY - rect.top;
+      tcState.hoverIdx = Math.max(0, Math.min(d.bars.length - 1, Math.round(tcState.vStart + ((tcState.mouseX - 8) / plotW) * (tcState.vEnd - tcState.vStart))));
+      updateTcHud(tcState.hoverIdx); drawTcChart();
+    });
+    tcCanvas.addEventListener("pointerup", (e) => { tcState.dragging = false; try { tcCanvas.releasePointerCapture(e.pointerId); } catch (_) {} });
+    tcCanvas.addEventListener("pointerleave", () => { if (!tcState.dragging) { tcState.mouseX = null; tcState.hoverIdx = null; const d = getTcData(tcState.sym); if (d) updateTcHud(d.bars.length - 1); drawTcChart(); } });
+    tcCanvas.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 2) return;
+      const d = getTcData(tcState.sym); if (!d) return;
+      e.preventDefault();
+      const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      if (tcState.pinchDist && dist > 10) {
+        const sp = tcState.vEnd - tcState.vStart, mid = (tcState.vStart + tcState.vEnd) / 2;
+        const nsp = Math.max(Math.min(12, d.bars.length), Math.min(d.bars.length + 24, sp * (tcState.pinchDist / dist)));
+        tcState.vStart = mid - nsp / 2; tcState.vEnd = mid + nsp / 2; clampTcZoom(); drawTcChart();
+      }
+      tcState.pinchDist = dist;
+    }, { passive: false });
+    tcCanvas.addEventListener("touchend", () => { tcState.pinchDist = null; });
+    new ResizeObserver(drawTcChart).observe(document.getElementById("tcWrap"));
+
     function bootAll() {
       mountImages();
       renderHero();
@@ -983,7 +1463,11 @@ __DATA_INIT_BLOCK__
       renderToday();
       renderExplore();
       renderRecord();
+      tcState.indCache = {};
+      initTcControls();
+      resetTcZoom();
       requestAnimationFrame(drawEqChart);
+      requestAnimationFrame(drawTcChart);
     }
     initTheme();
     bootAll();
@@ -1057,6 +1541,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
 
     rows = []
     series = {}
+    charts = {}
     for _, r in sc.iterrows():
         s = str(r["symbol"])
         b = bt_map.get(s, {})
@@ -1117,6 +1602,24 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
                 "m50": [round(float(x), 2) if pd.notna(x) else None for x in sub["ma50"]],
                 "m200": [round(float(x), 2) if pd.notna(x) else None for x in sub["ma200"]],
             }
+            # Integrated offline Technical Chart payload (120 daily bars + Elliott Wave + Channel + Fib)
+            c_tail = df.sort_values("trade_date").tail(120).copy()
+            if len(c_tail) >= 10:
+                bars_compact = []
+                candles_dicts = []
+                for _, row_c in c_tail.iterrows():
+                    ds = pd.to_datetime(row_c["trade_date"]).strftime("%Y-%m-%d")
+                    o_v = round(float(row_c["open"]), 2)
+                    h_v = round(float(row_c["high"]), 2)
+                    l_v = round(float(row_c["low"]), 2)
+                    c_v = round(float(row_c["close"]), 2)
+                    v_v = int(float(row_c["volume"]) or 0) if pd.notna(row_c.get("volume")) else 0
+                    bars_compact.append([ds, o_v, h_v, l_v, c_v, v_v])
+                    candles_dicts.append({"time": ds, "open": o_v, "high": h_v, "low": l_v, "close": c_v, "volume": v_v})
+                ew_res = compute_elliott_wave(candles_dicts, sensitivity="standard", interval="1d")
+                fib_res = compute_fibonacci(candles_dicts, mode="swing", fib_scale="auto", elliott=ew_res)
+                ch_res = compute_channel_lines(candles_dicts, use_log=(fib_res.get("scale_used") == "log"))
+                charts[s] = {"b": bars_compact, "ew": ew_res, "ch": ch_res, "fib": fib_res}
 
     return {
         "run_date": date_str,
@@ -1128,6 +1631,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "target_portfolio": target_portfolio,
         "rows": rows,
         "series": series,
+        "charts": charts,
         "equity": {},
         "trades": {},
         "catalysts": catalysts,

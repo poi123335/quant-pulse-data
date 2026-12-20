@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark" data-color-mode="intl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>即時股票技術分析儀表板 | MA · RSI · MACD · 波浪理論 · 通道線 · 黃金分割</title>
+  <meta name="description" content="專業即時股票技術圖表儀表板，支援輸入全球股票代號即時顯示 K線、MA均線、RSI、MACD、成交量、艾略特波浪理論計數、趨勢通道線與黃金分割。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23388bfd' stroke-width='2.2'%3E%3Cpolyline points='3 17 8 11 13 14 21 5'/%3E%3Cpolyline points='16 5 21 5 21 10'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="3 17 8 11 13 14 21 5"></polyline>
+            <polyline points="16 5 21 5 21 10"></polyline>
+          </svg>
+          <div>
+            <h1 class="brand-title">股市技術分析儀表板</h1>
+            <span class="brand-sub">LIVE TECHNICAL TERMINAL</span>
+          </div>
+        </div>
+
+        <form id="symbol-form" class="search-wrap" autocomplete="off">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="9" cy="9" r="6"></circle>
+              <path d="M13.5 13.5L17.5 17.5" stroke-linecap="round"></path>
+            </svg>
+            <input
+              id="symbol-input"
+              type="text"
+              placeholder="輸入代號 (如 NVDA, AAPL, 0700.HK, 2330.TW)"
+              aria-label="輸入股票代號"
+              spellcheck="false"
+            />
+            <button id="search-submit" type="submit" class="btn-primary">查詢</button>
+          </div>
+          <div id="search-dropdown" class="search-dropdown hidden" role="listbox"></div>
+        </form>
+      </div>
+
+      <div class="topbar-right">
+        <div class="live-controls">
+          <span id="live-indicator" class="live-pill" title="即時報價自動更新狀態">
+            <span class="live-dot"></span>
+            <span id="live-status-text">即時</span>
+          </span>
+          <select id="refresh-interval" class="select-compact" aria-label="自動更新頻率" title="自動更新頻率">
+            <option value="15" selected>每 15 秒更新</option>
+            <option value="30">每 30 秒更新</option>
+            <option value="60">每 60 秒更新</option>
+            <option value="0">手動更新</option>
+          </select>
+          <button id="btn-refresh" type="button" class="btn-ghost" title="立即重新整理">
+            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M16.5 10a6.5 6.5 0 1 1-1.65-4.35" stroke-linecap="round"></path>
+              <polyline points="16.5 3.5 16.5 7 13 7" stroke-linecap="round" stroke-linejoin="round"></polyline>
+            </svg>
+            <span class="hide-sm">刷新</span>
+          </button>
+          <button id="btn-color-mode" type="button" class="btn-ghost" title="切換漲跌顏色習慣 (港美綠升紅跌 / 台陸紅升綠跌)">
+            <span id="color-mode-label">綠升紅跌</span>
+          </button>
+          <button id="btn-theme" type="button" class="btn-ghost" title="切換深色/淺色介面" aria-label="切換深色或淺色主題">
+            <span id="theme-label">淺色</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Quick Watchlist Strip -->
+    <nav class="watchlist-bar" aria-label="熱門股票快捷列">
+      <span class="watchlist-label">快捷代號</span>
+      <div class="watchlist-pills" id="watchlist-pills">
+        <button type="button" class="ticker-chip active" data-symbol="NVDA">NVDA 輝達</button>
+        <button type="button" class="ticker-chip" data-symbol="AAPL">AAPL 蘋果</button>
+        <button type="button" class="ticker-chip" data-symbol="TSLA">TSLA 特斯拉</button>
+        <button type="button" class="ticker-chip" data-symbol="MSFT">MSFT 微軟</button>
+        <button type="button" class="ticker-chip" data-symbol="0700.HK">0700.HK 騰訊</button>
+        <button type="button" class="ticker-chip" data-symbol="9988.HK">9988.HK 阿里</button>
+        <button type="button" class="ticker-chip" data-symbol="^HSI">^HSI 恆指</button>
+        <button type="button" class="ticker-chip" data-symbol="2330.TW">2330.TW 台積電</button>
+        <button type="button" class="ticker-chip" data-symbol="BTC-USD">BTC-USD</button>
+      </div>
+    </nav>
+
+    <!-- Error / Status Banner -->
+    <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+    <!-- Quote & High-Level Technical Summary Strip -->
+    <section class="quote-strip" aria-label="即時報價與綜合訊號">
+      <div class="quote-main">
+        <div class="quote-identity">
+          <div class="quote-symbol-row">
+            <span id="q-symbol" class="q-symbol">—</span>
+            <span id="q-exchange" class="q-badge">—</span>
+            <span id="q-currency" class="q-badge muted">—</span>
+          </div>
+          <div id="q-name" class="q-name">載入中...</div>
+        </div>
+
+        <div class="quote-price-block">
+          <div id="q-price" class="q-price">—</div>
+          <div class="q-change-row">
+            <span id="q-change" class="q-change">—</span>
+            <span id="q-period-change" class="q-period">區間 —</span>
+          </div>
+        </div>
+
+        <div class="quote-ohlc-mini">
+          <div class="mini-stat">
+            <span class="mini-label">日高 / 日低</span>
+            <span id="q-day-range" class="mini-val">—</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">成交量 / 量比</span>
+            <span id="q-volume" class="mini-val">—</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">更新時間</span>
+            <span id="q-updated" class="mini-val">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="signal-strip">
+        <div class="signal-item">
+          <span class="signal-key">波浪理論</span>
+          <strong id="sig-wave" class="signal-val">—</strong>
+        </div>
+        <div class="signal-item">
+          <span class="signal-key">均線排列</span>
+          <strong id="sig-ma" class="signal-val">—</strong>
+        </div>
+        <div class="signal-item">
+          <span class="signal-key">通道趨勢</span>
+          <strong id="sig-channel" class="signal-val">—</strong>
+        </div>
+        <div class="signal-item">
+          <span class="signal-key">RSI(14)</span>
+          <strong id="sig-rsi" class="signal-val">—</strong>
+        </div>
+        <div class="signal-item">
+          <span class="signal-key">MACD</span>
+          <strong id="sig-macd" class="signal-val">—</strong>
+        </div>
+        <div class="signal-item">
+          <span class="signal-key">沽空數據</span>
+          <strong id="sig-short" class="signal-val">—</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chart Control Toolbar -->
+    <section class="chart-toolbar" aria-label="圖表週期與圖層設定">
+      <div class="toolbar-group" id="timeframe-group">
+        <button type="button" class="tf-btn" data-tf="intraday" title="當日 5 分鐘 K 線">日內</button>
+        <button type="button" class="tf-btn active" data-tf="daily" title="日 K 線 (近 1 年)">日線</button>
+        <button type="button" class="tf-btn" data-tf="weekly" title="週 K 線 (近 5 年)">週線</button>
+        <button type="button" class="tf-btn" data-tf="monthly" title="月 K 線 (近 10 年)">月線</button>
+        <button type="button" class="tf-btn" data-tf="yearly" title="年 K 線 (上市以來每年一根)">年線</button>
+      </div>
+
+      <div class="toolbar-divider"></div>
+
+      <div class="toolbar-group layer-toggles" id="layer-toggles">
+        <button type="button" class="layer-btn active" data-layer="ma"><span class="dot dot-ma"></span>MA均線</button>
+        <button type="button" class="layer-btn active" data-layer="elliott"><span class="dot dot-wave"></span>波浪理論</button>
+        <button type="button" class="layer-btn active" data-layer="channel"><span class="dot dot-channel"></span>通道線</button>
+        <button type="button" class="layer-btn active" data-layer="fibonacci"><span class="dot dot-fib"></span>黃金分割</button>
+        <button type="button" class="layer-btn active" data-layer="volume"><span class="dot dot-vol"></span>成交量</button>
+        <button type="button" class="layer-btn active" data-layer="macd"><span class="dot dot-macd"></span>MACD</button>
+        <button type="button" class="layer-btn active" data-layer="rsi"><span class="dot dot-rsi"></span>RSI</button>
+      </div>
+
+      <div class="toolbar-right-opts">
+        <label class="inline-opt" title="波浪轉折點靈敏度">
+          <span>波浪</span>
+          <select id="wave-sensitivity" class="select-compact">
+            <option value="sensitive">靈敏</option>
+            <option value="standard" selected>標準</option>
+            <option value="conservative">保守</option>
+          </select>
+        </label>
+        <label class="inline-opt" title="黃金分割高低點錨定方式">
+          <span>黃金分割</span>
+          <select id="fib-mode" class="select-compact">
+            <option value="swing" selected>近期波段</option>
+            <option value="wave">波浪主段</option>
+            <option value="full">全圖高低</option>
+          </select>
+        </label>
+        <button id="btn-log-scale" type="button" class="btn-ghost btn-xs" title="切換線性/對數座標軸與對數黃金分割（週線、月線、年線長週期建議開啟）">對數座標</button>
+        <button id="btn-reset-zoom" type="button" class="btn-ghost btn-xs" title="重置圖表縮放">重置縮放</button>
+      </div>
+    </section>
+
+    <!-- Main Workspace: Synchronized Multi-Pane Chart + Side Analytics -->
+    <main class="workspace">
+      <section class="chart-stage" aria-label="互動式多指標技術圖表">
+        <div id="chart-hud" class="chart-hud">
+          <div class="hud-row">
+            <span id="hud-date" class="hud-date">—</span>
+            <span class="hud-kv">開 <b id="hud-o">—</b></span>
+            <span class="hud-kv">高 <b id="hud-h">—</b></span>
+            <span class="hud-kv">低 <b id="hud-l">—</b></span>
+            <span class="hud-kv">收 <b id="hud-c">—</b></span>
+            <span class="hud-kv">漲跌 <b id="hud-chg">—</b></span>
+          </div>
+          <div class="hud-row hud-ma-row">
+            <span class="ma-tag ma5">MA5 <b id="hud-ma5">—</b></span>
+            <span class="ma-tag ma10">MA10 <b id="hud-ma10">—</b></span>
+            <span class="ma-tag ma20">MA20 <b id="hud-ma20">—</b></span>
+            <span class="ma-tag ma60">MA60 <b id="hud-ma60">—</b></span>
+            <span class="hud-hint">滾輪縮放 · 拖曳平移 · 懸停檢視數值</span>
+          </div>
+        </div>
+
+        <div class="canvas-wrapper" id="canvas-wrapper">
+          <canvas id="stock-canvas"></canvas>
+          <div id="loading-overlay" class="loading-overlay hidden">
+            <div class="spinner"></div>
+            <span>載入即時行情與技術指標...</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-panel" aria-label="技術指標詳細分析">
+        <!-- Card 1: Elliott Wave Analysis -->
+        <article class="panel-card" id="card-elliott">
+          <header class="card-header">
+            <h2>艾略特波浪理論</h2>
+            <span id="ew-confidence" class="pill-metric">—</span>
+          </header>
+          <div class="wave-hero">
+            <div id="ew-current" class="wave-title">—</div>
+            <div id="ew-trend" class="wave-sub">—</div>
+          </div>
+          <div class="kv-grid two-col">
+            <div class="kv-box">
+              <span class="kv-label">延伸目標價</span>
+              <span id="ew-target" class="kv-value">—</span>
+            </div>
+            <div class="kv-box">
+              <span class="kv-label">波浪失效位</span>
+              <span id="ew-invalid" class="kv-value">—</span>
+            </div>
+          </div>
+          <div id="ew-rules" class="rules-list"></div>
+          <p id="ew-outlook" class="wave-outlook">—</p>
+          <ul id="ew-notes" class="note-list"></ul>
+          <div class="pivot-strip" id="ew-pivots"></div>
+        </article>
+
+        <!-- Card 2: Short Selling Analysis -->
+        <article class="panel-card" id="card-short">
+          <header class="card-header">
+            <h2>沽空數據</h2>
+            <span id="short-pressure-badge" class="pill-metric">—</span>
+          </header>
+          <div class="short-meta">
+            <span id="short-source" class="text-xs muted">—</span>
+            <span id="short-date" class="text-xs muted font-mono">—</span>
+          </div>
+          <div id="short-body" class="short-body">
+            <div class="text-xs muted">載入中...</div>
+          </div>
+        </article>
+
+        <!-- Card 2: Channel & Fibonacci -->
+        <article class="panel-card" id="card-channel-fib">
+          <header class="card-header">
+            <h2>通道線與黃金分割</h2>
+            <span id="ch-direction" class="pill-metric">—</span>
+          </header>
+
+          <div class="channel-block">
+            <div class="channel-meta">
+              <span id="ch-note" class="text-sm">—</span>
+              <span id="ch-r2" class="text-xs muted">R² —</span>
+            </div>
+            <div class="meter-track" title="現價在通道內相對位置">
+              <div id="ch-meter-fill" class="meter-fill"></div>
+              <div id="ch-meter-dot" class="meter-dot"></div>
+            </div>
+            <div class="kv-grid three-col">
+              <div class="kv-box compact">
+                <span class="kv-label">下軌支撐</span>
+                <span id="ch-lower" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">通道中軸</span>
+                <span id="ch-mid" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">上軌壓力</span>
+                <span id="ch-upper" class="kv-value">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-divider"></div>
+
+          <div class="fib-header">
+            <span class="sub-title">黃金分割回調與延伸</span>
+            <span id="fib-dir" class="text-xs muted">—</span>
+          </div>
+          <div class="fib-table" id="fib-table"></div>
+        </article>
+
+        <!-- Card 3: Moving Averages -->
+        <article class="panel-card" id="card-ma">
+          <header class="card-header">
+            <h2>MA 移動平均線</h2>
+            <span id="ma-signal-badge" class="pill-metric">—</span>
+          </header>
+          <div class="ma-list" id="ma-list"></div>
+        </article>
+
+        <!-- Card 4: RSI, MACD & Volume -->
+        <article class="panel-card" id="card-osc">
+          <header class="card-header">
+            <h2>RSI · MACD · 成交量</h2>
+            <span id="vol-signal-badge" class="pill-metric">—</span>
+          </header>
+
+          <div class="osc-section">
+            <div class="osc-row">
+              <span class="osc-label">RSI(14) / RSI(6)</span>
+              <span id="osc-rsi-val" class="osc-val">—</span>
+            </div>
+            <div class="rsi-gauge">
+              <div class="rsi-zone oversold"></div>
+              <div class="rsi-zone neutral"></div>
+              <div class="rsi-zone overbought"></div>
+              <div id="rsi-pointer" class="rsi-pointer"></div>
+            </div>
+            <div class="rsi-scale"><span>0 超賣</span><span>30</span><span>50</span><span>70</span><span>超買 100</span></div>
+          </div>
+
+          <div class="sub-divider"></div>
+
+          <div class="osc-section">
+            <div class="osc-row">
+              <span class="osc-label">MACD (12, 26, 9)</span>
+              <span id="osc-macd-status" class="osc-status">—</span>
+            </div>
+            <div class="kv-grid three-col">
+              <div class="kv-box compact">
+                <span class="kv-label">DIF</span>
+                <span id="osc-dif" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">DEA</span>
+                <span id="osc-dea" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">柱狀 OSC</span>
+                <span id="osc-hist" class="kv-value">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sub-divider"></div>
+
+          <div class="osc-section">
+            <div class="kv-grid three-col">
+              <div class="kv-box compact">
+                <span class="kv-label">當期成交量</span>
+                <span id="osc-vol" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">20日均量</span>
+                <span id="osc-vol-ma20" class="kv-value">—</span>
+              </div>
+              <div class="kv-box compact">
+                <span class="kv-label">量比</span>
+                <span id="osc-vol-ratio" class="kv-value">—</span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
