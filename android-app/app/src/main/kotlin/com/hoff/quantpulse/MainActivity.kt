@@ -56,13 +56,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hoff.quantpulse.data.DataRepository
+import com.hoff.quantpulse.data.YahooLiveChartClient
 import com.hoff.quantpulse.notifications.AlertNotifier
 import com.hoff.quantpulse.worker.PreMarketSyncWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
-class QuantJsBridge(private val jsonProvider: () -> String) {
+class QuantJsBridge(
+  private val jsonProvider: () -> String,
+  private val webViewProvider: () -> WebView?,
+  private val scope: CoroutineScope,
+) {
   @JavascriptInterface
   fun getDashboardJson(): String = jsonProvider()
+
+  @JavascriptInterface
+  fun hasLiveChartBridge(): Boolean = true
+
+  @JavascriptInterface
+  fun searchSymbolsAsync(reqId: Int, query: String) {
+    scope.launch(Dispatchers.IO) {
+      val payload = YahooLiveChartClient.searchSymbols(query)
+      val quoted = JSONObject.quote(payload)
+      webViewProvider()?.post {
+        webViewProvider()?.evaluateJavascript("window.onLiveSearchResult && window.onLiveSearchResult($reqId, $quoted);", null)
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun fetchChartAsync(reqId: Int, symbol: String, tf: String) {
+    scope.launch(Dispatchers.IO) {
+      val payload = YahooLiveChartClient.fetchChart(symbol, tf)
+      val quoted = JSONObject.quote(payload)
+      webViewProvider()?.post {
+        webViewProvider()?.evaluateJavascript("window.onLiveChartResult && window.onLiveChartResult($reqId, $quoted);", null)
+      }
+    }
+  }
 }
 
 private val InstitutionalDarkScheme = darkColorScheme(
@@ -232,7 +265,11 @@ fun QuantPulseAppScreen(repo: DataRepository) {
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
             addJavascriptInterface(
-              QuantJsBridge { repo.loadCurrentDashboardJson() },
+              QuantJsBridge(
+                jsonProvider = { repo.loadCurrentDashboardJson() },
+                webViewProvider = { webViewRef },
+                scope = scope,
+              ),
               "QuantBridge",
             )
             loadUrl("file:///android_asset/mobile_dashboard.html")
