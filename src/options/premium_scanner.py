@@ -180,11 +180,16 @@ def _infer_div_yield(symbol: str, funda_row: dict[str, Any], is_etf: bool) -> fl
     return 0.012 if is_etf else 0.008
 
 
-def compute_vol_and_empirical_dist(ohlcv: pd.DataFrame) -> dict[str, Any]:
+def compute_vol_and_empirical_dist(ohlcv: pd.DataFrame, max_bars: int = 756) -> dict[str, Any]:
     df = ohlcv.sort_values("trade_date").copy()
+    # Compute MA50 before tail-slicing so trend-conditioned empirical windows have valid MA50 from bar 0
+    df["_ma50"] = df["close"].astype(float).rolling(50, min_periods=20).mean()
+    if max_bars and max_bars > 0 and len(df) > max_bars:
+        df = df.tail(max_bars).copy()
     c = df["close"].astype(float).reset_index(drop=True)
     h = df["high"].astype(float).reset_index(drop=True)
     l = df["low"].astype(float).reset_index(drop=True)
+    ma50_s = df["_ma50"].astype(float).reset_index(drop=True)
 
     yz20_s = yang_zhang_vol_series(df, 20)
     yz60_s = yang_zhang_vol_series(df, 60)
@@ -220,6 +225,7 @@ def compute_vol_and_empirical_dist(ohlcv: pd.DataFrame) -> dict[str, Any]:
         "high_arr": h.values.astype(float),
         "low_arr": l.values.astype(float),
         "close_arr": c.values.astype(float),
+        "ma50_arr": ma50_s.values.astype(float),
     }
 
 
@@ -242,6 +248,8 @@ def simulate_double_barrier_ev(
     exit_slip_sh: float = 0.02,
     drift_neutral: bool = False,
     use_option_sl: bool = False,
+    start_mask: np.ndarray | None = None,
+    min_cond_samples: int = 40,
 ) -> dict[str, float]:
     """Chronological vectorized double-barrier vertical spread simulation over ~3Y rolling historical windows.
 
@@ -268,16 +276,27 @@ def simulate_double_barrier_ev(
             "sl_rate": 35.0,
             "roll_rate": 40.0,
             "emp_fin_pop": 45.0,
+            "samples": 0,
         }
 
     total_w = n - exp_bars
+    if start_mask is not None and len(start_mask) >= total_w:
+        m_sub = np.asarray(start_mask[:total_w], dtype=bool)
+        if int(np.sum(m_sub)) >= min_cond_samples:
+            start_idx_arr = np.where(m_sub)[0]
+        else:
+            start_idx_arr = np.arange(total_w, dtype=int)
+    else:
+        start_idx_arr = np.arange(total_w, dtype=int)
+
+    n_sim = len(start_idx_arr)
     t_entry = max(1, dte) / 365.0
     theo_0 = float(
         _bs_vertical_np(np.array([spot]), k_long, k_short, t_entry, iv_long, iv_short, r, q, direction, 0.0)[0]
     )
     basis_0 = exec_debit - theo_0
 
-    c0 = np.maximum(closes[:total_w], 1e-4)
+    c0 = np.maximum(closes[start_idx_arr], 1e-4)
     # Build drift adjustment per trading day step when drift_neutral=True
     if drift_neutral:
         log_rets = np.diff(np.log(np.maximum(closes, 1e-4)))
@@ -290,25 +309,26 @@ def simulate_double_barrier_ev(
     # Expiry breakeven finishing probability on this return series
     be = (k_long + exec_debit) if direction == "BULL" else (k_long - exec_debit)
     exp_scale = math.exp(daily_drift_shift * exp_bars)
-    fin_spots = spot * (closes[exp_bars : exp_bars + total_w] / c0) * exp_scale
+    fin_spots = spot * (closes[start_idx_arr + exp_bars] / c0) * exp_scale
     emp_fin_pop = float(np.mean(fin_spots >= be) * 100.0) if direction == "BULL" else float(np.mean(fin_spots <= be) * 100.0)
 
-    active = np.ones(total_w, dtype=bool)
-    pnl = np.zeros(total_w, dtype=float)
-    outcome = np.zeros(total_w, dtype=np.int8)  # 1=TP, -1=SL, 0=ROLL
+    active = np.ones(n_sim, dtype=bool)
+    pnl = np.zeros(n_sim, dtype=float)
+    outcome = np.zeros(n_sim, dtype=np.int8)  # 1=TP, -1=SL, 0=ROLL
     width = abs(k_short - k_long)
 
     for step in range(1, hold_bars + 1):
         if not np.any(active):
             break
         idx_a = np.where(active)[0]
+        src_a = start_idx_arr[idx_a]
         t_rem = max(0.0, (dte - step * (365.0 / 252.0)) / 365.0)
         basis_step = basis_0 * (t_rem / t_entry)
         scale_step = math.exp(daily_drift_shift * step)
 
-        s_close = spot * (closes[idx_a + step] / c0[idx_a]) * scale_step
-        s_hi = spot * (highs[idx_a + step] / c0[idx_a]) * scale_step
-        s_lo = spot * (lows[idx_a + step] / c0[idx_a]) * scale_step
+        s_close = spot * (closes[src_a + step] / c0[idx_a]) * scale_step
+        s_hi = spot * (highs[src_a + step] / c0[idx_a]) * scale_step
+        s_lo = spot * (lows[src_a + step] / c0[idx_a]) * scale_step
 
         s_fav = s_hi if direction == "BULL" else s_lo
         s_adv = s_lo if direction == "BULL" else s_hi
@@ -351,6 +371,7 @@ def simulate_double_barrier_ev(
         "sl_rate": round(float(np.mean(outcome == -1) * 100.0), 1),
         "roll_rate": round(float(np.mean(outcome == 0) * 100.0), 1),
         "emp_fin_pop": round(emp_fin_pop, 1),
+        "samples": int(n_sim),
     }
 
 
@@ -361,36 +382,102 @@ def _is_third_friday(dt: datetime) -> bool:
 def _pick_expiry(
     expirations: tuple[str, ...],
     today: datetime,
-    min_dte: int = 25,
-    max_dte: int = 52,
+    min_dte: int = 21,
+    max_dte: int = 56,
     ideal_dte: int = 38,
+    earnings_date: str | datetime | None = None,
+    pre_earnings_min_dte: int = 18,
+    pre_earnings_buffer_days: int = 2,
 ) -> tuple[str, int] | None:
+    """Selects optimal liquid expiry in [min_dte, max_dte], preferring pre-earnings expiries when earnings fall inside."""
+    safe_cutoff: datetime | None = None
+    if isinstance(earnings_date, datetime):
+        if earnings_date >= today:
+            safe_cutoff = earnings_date - timedelta(days=pre_earnings_buffer_days)
+    elif isinstance(earnings_date, str) and len(earnings_date) >= 10 and earnings_date != "None":
+        try:
+            ed_dt = datetime.strptime(earnings_date[:10], "%Y-%m-%d")
+            if ed_dt >= today:
+                safe_cutoff = ed_dt - timedelta(days=pre_earnings_buffer_days)
+        except ValueError:
+            pass
+
+    clean_monthly_best = None
+    clean_monthly_dist = 9999
+    clean_any_monthly_best = None
+    clean_any_monthly_dist = 9999
+    clean_any_best = None
+    clean_any_dist = 9999
+
     monthly_best = None
     monthly_dist = 9999
     weekly_best = None
     weekly_dist = 9999
     fallback = None
     fallback_dist = 9999
+
+    floor_dte = max(14, min(min_dte, pre_earnings_min_dte))
     for exp in expirations:
         try:
             dt = datetime.strptime(exp, "%Y-%m-%d")
         except ValueError:
             continue
         dte = (dt - today).days
-        if dte < 18:
+        if dte < floor_dte:
             continue
         dist = abs(dte - ideal_dte)
+        is_monthly = _is_third_friday(dt)
+        is_clean = (safe_cutoff is None) or (dt <= safe_cutoff)
+
         if min_dte <= dte <= max_dte:
-            if _is_third_friday(dt) and dist < monthly_dist:
+            if is_monthly and dist < monthly_dist:
                 monthly_best = (exp, dte)
                 monthly_dist = dist
-            elif dist < weekly_dist:
+            elif not is_monthly and dist < weekly_dist:
                 weekly_best = (exp, dte)
                 weekly_dist = dist
+            if is_clean and is_monthly and dist < clean_monthly_dist:
+                clean_monthly_best = (exp, dte)
+                clean_monthly_dist = dist
+
+        if safe_cutoff is not None and is_clean and pre_earnings_min_dte <= dte <= max_dte:
+            if is_monthly and dist < clean_any_monthly_dist:
+                clean_any_monthly_best = (exp, dte)
+                clean_any_monthly_dist = dist
+            elif dist < clean_any_dist:
+                clean_any_best = (exp, dte)
+                clean_any_dist = dist
+
         if dist < fallback_dist:
             fallback = (exp, dte)
             fallback_dist = dist
+
+    if safe_cutoff is not None:
+        return (
+            clean_monthly_best
+            or clean_any_monthly_best
+            or clean_any_best
+            or monthly_best
+            or weekly_best
+            or fallback
+        )
     return monthly_best or weekly_best or fallback
+
+
+def _passes_tier1_liquidity(
+    quote_source: str,
+    avg_spread_pct: float,
+    max_leg_spread_sh: float,
+    opt_cfg: dict[str, Any],
+) -> bool:
+    """Hybrid Tier-1 NBBO liquidity gate: <=7.0% spread OR ($0.10/sh max leg spread with <=10.0% ceiling)."""
+    t1_max_sp = float(opt_cfg.get("tier1_max_spread_pct", 7.0))
+    t1_max_leg_sh = float(opt_cfg.get("tier1_max_leg_spread_sh", 0.10))
+    t1_hard_sp = float(opt_cfg.get("tier1_hard_spread_pct", 10.0))
+    return quote_source == "live_nbbo" and (
+        avg_spread_pct <= t1_max_sp
+        or (max_leg_spread_sh <= t1_max_leg_sh and avg_spread_pct <= t1_hard_sp)
+    )
 
 
 def _extract_quote(
@@ -432,6 +519,7 @@ def _extract_quote(
         "mid": round(mid, 2),
         "sell_fill": round(max(bid, mid - slip_frac * spread), 2),
         "buy_fill": round(min(ask, mid + slip_frac * spread), 2),
+        "spread_sh": round(spread, 2),
         "spread_pct": round(spread_pct, 1),
         "oi": oi,
         "vol": vol,
@@ -493,6 +581,9 @@ def _search_optimal_debit_spread(
     use_option_sl = bool(opt_cfg.get("use_intraday_option_sl", False))
     comm_leg = float(opt_cfg.get("commission_per_leg_usd", 0.65))
     roll_dte = int(opt_cfg.get("roll_exit_dte", 14))
+    t1_max_rn_usd = float(opt_cfg.get("tier1_max_rn_friction_usd", 12.0))
+    t1_max_rn_pct = float(opt_cfg.get("tier1_max_rn_friction_pct", 0.08))
+    min_wr = float(opt_cfg.get("min_win_rate_pct", 42.0))
     rt_comm = round(2.0 * comm_leg * 2.0, 2)  # $2.60 round-trip 2-leg commission
     exit_slip_sh = float(opt_cfg.get("exit_slippage_per_share", 0.02))
 
@@ -509,18 +600,19 @@ def _search_optimal_debit_spread(
                 if j <= i:
                     continue
                 long_leg, short_leg = leg_a, leg_b
-                if not (0.40 <= abs(long_leg["delta"]) <= 0.62):
+                # Allow 30Δ-62Δ long leg so $5-wide spreads on high-priced ETFs/stocks (SPY/AAPL/GLD) can satisfy R:R >= 1.20x!
+                if not (0.30 <= abs(long_leg["delta"]) <= 0.62):
                     continue
-                if abs(short_leg["delta"]) < 0.18 or abs(short_leg["delta"]) > 0.48:
+                if abs(short_leg["delta"]) < 0.14 or abs(short_leg["delta"]) > 0.48:
                     continue
                 width = round(short_leg["strike"] - long_leg["strike"], 2)
             else:
                 if i <= j:
                     continue
                 long_leg, short_leg = leg_a, leg_b
-                if not (0.40 <= abs(long_leg["delta"]) <= 0.62):
+                if not (0.30 <= abs(long_leg["delta"]) <= 0.62):
                     continue
-                if abs(short_leg["delta"]) < 0.18 or abs(short_leg["delta"]) > 0.48:
+                if abs(short_leg["delta"]) < 0.14 or abs(short_leg["delta"]) > 0.48:
                     continue
                 width = round(long_leg["strike"] - short_leg["strike"], 2)
 
@@ -556,6 +648,9 @@ def _search_optimal_debit_spread(
                 continue
 
             avg_sp = round(0.5 * (long_leg["spread_pct"] + short_leg["spread_pct"]), 1)
+            long_sp_sh = float(long_leg.get("spread_sh", round(long_leg["ask"] - long_leg["bid"], 2)))
+            short_sp_sh = float(short_leg.get("spread_sh", round(short_leg["ask"] - short_leg["bid"], 2)))
+            max_leg_sp_sh = round(max(long_sp_sh, short_sp_sh), 2)
             is_live_nbbo = (long_leg["quote_source"] == "live_nbbo") and (short_leg["quote_source"] == "live_nbbo")
 
             # Preliminary ranking to shortlist top 12 candidates before full 3Y vectorized path simulation
@@ -579,6 +674,7 @@ def _search_optimal_debit_spread(
                         "tp_1c": tp_1c,
                         "sl_1c": sl_1c,
                         "avg_sp": avg_sp,
+                        "max_leg_spread_sh": max_leg_sp_sh,
                         "quote_source": "live_nbbo" if is_live_nbbo else "last_fallback",
                     },
                 )
@@ -590,6 +686,14 @@ def _search_optimal_debit_spread(
     finalists.sort(key=lambda x: x[0], reverse=True)
     best: dict[str, Any] | None = None
     best_score = -99999.0
+
+    # Prebuild trend-conditioned start mask (BULL: close > MA50; BEAR: close < MA50)
+    close_arr = vol_stats.get("close_arr")
+    ma50_arr = vol_stats.get("ma50_arr")
+    cond_mask: np.ndarray | None = None
+    if close_arr is not None and ma50_arr is not None and len(close_arr) == len(ma50_arr):
+        valid_ma = np.isfinite(ma50_arr) & (ma50_arr > 0)
+        cond_mask = (valid_ma & (close_arr > ma50_arr)) if direction == "BULL" else (valid_ma & (close_arr < ma50_arr))
 
     for _, cand in finalists[:12]:
         long_leg = cand["long_leg"]
@@ -611,11 +715,17 @@ def _search_optimal_debit_spread(
             else bs_prob_below(spot, be, t_years, iv_eff, r=r, q=div_yield)
         )
 
-        # True chronological double-barrier simulations: BOTH empirical 3Y paths AND drift-neutralized paths!
+        # True chronological double-barrier simulations: unconditional 3Y, trend-conditioned 3Y, and drift-neutral!
         sim_emp = simulate_double_barrier_ev(
             spot, long_leg["strike"], short_leg["strike"], dte, roll_dte,
             exec_debit, gtc_tp_sh, gtc_sl_sh, long_leg["iv"], short_leg["iv"],
             r, div_yield, vol_stats, direction, rt_comm, exit_slip_sh=exit_slip_sh, drift_neutral=False, use_option_sl=use_option_sl,
+        )
+        sim_cond = simulate_double_barrier_ev(
+            spot, long_leg["strike"], short_leg["strike"], dte, roll_dte,
+            exec_debit, gtc_tp_sh, gtc_sl_sh, long_leg["iv"], short_leg["iv"],
+            r, div_yield, vol_stats, direction, rt_comm, exit_slip_sh=exit_slip_sh, drift_neutral=False, use_option_sl=use_option_sl,
+            start_mask=cond_mask,
         )
         sim_rn = simulate_double_barrier_ev(
             spot, long_leg["strike"], short_leg["strike"], dte, roll_dte,
@@ -630,8 +740,26 @@ def _search_optimal_debit_spread(
 
         budget_bonus = 24.0 if debit_1c <= tier1_cap else -22.0
         nbbo_bonus = 14.0 if cand["quote_source"] == "live_nbbo" else -25.0
-        atm_bonus = max(-8.0, 8.0 - abs(abs(long_leg["delta"]) - 0.50) * 60.0)
-        score = managed_ev * 1.6 + sim_rn["ev_1c"] * 0.8 + sim_rn["win_rate"] * 0.35 - avg_sp * 2.8 + budget_bonus + nbbo_bonus + atm_bonus
+        liq_ok = _passes_tier1_liquidity(cand["quote_source"], avg_sp, cand["max_leg_spread_sh"], opt_cfg)
+        liq_bonus = 8.0 if liq_ok else -6.0
+        rn_fair = sim_rn["ev_1c"] >= -max(t1_max_rn_usd, t1_max_rn_pct * debit_1c)
+        t1_ready_bonus = (
+            18.0
+            if (debit_1c <= tier1_cap and liq_ok and rn_fair and sim_cond["ev_1c"] > 0.0 and sim_cond["win_rate"] >= min_wr)
+            else 0.0
+        )
+        atm_bonus = max(-8.0, 8.0 - abs(abs(long_leg["delta"]) - 0.45) * 45.0)
+        score = (
+            sim_cond["ev_1c"] * 1.3
+            + sim_rn["ev_1c"] * 1.0
+            + sim_cond["win_rate"] * 0.35
+            - avg_sp * 2.2
+            + budget_bonus
+            + nbbo_bonus
+            + liq_bonus
+            + t1_ready_bonus
+            + atm_bonus
+        )
 
         if score > best_score:
             best_score = score
@@ -662,10 +790,13 @@ def _search_optimal_debit_spread(
                 "emp_tp_rate": sim_emp["tp_rate"],
                 "emp_sl_rate": sim_emp["sl_rate"],
                 "emp_roll_rate": sim_emp["roll_rate"],
+                "cond_emp_ev_1c": sim_cond["ev_1c"],
+                "cond_emp_touch_pop": sim_cond["win_rate"],
                 "rn_win_rate": sim_rn["win_rate"],
                 "rn_ev_1c": sim_rn["ev_1c"],
                 "emp_ev_1c": sim_emp["ev_1c"],
                 "avg_spread_pct": avg_sp,
+                "max_leg_spread_sh": cand["max_leg_spread_sh"],
                 "quote_source": cand["quote_source"],
                 "iv_pct": round(iv_eff * 100.0, 1),
                 "breakeven": be,
@@ -727,13 +858,14 @@ def scan_symbol_options(
     div_yield = _infer_div_yield(symbol, funda_row, is_etf)
 
     max_sp_pct = float(opt_cfg.get("max_leg_spread_pct", 10.0))
-    t1_max_sp = float(opt_cfg.get("tier1_max_spread_pct", 5.0))
     t2_max_sp = float(opt_cfg.get("tier2_max_spread_pct", 8.0))
     min_oi = int(opt_cfg.get("min_leg_open_interest", 100))
     slip_frac = float(opt_cfg.get("slippage_spread_fraction", 0.25))
     tier1_cap = float(opt_cfg.get("max_debit_1c_tier1_usd", 240.0))
-    min_ev_t1 = float(opt_cfg.get("min_ev_tier1_usd", 3.0))
-    min_wr = float(opt_cfg.get("min_win_rate_pct", 38.0))
+    min_rr_req = float(opt_cfg.get("min_reward_risk_ratio", 1.20))
+    t1_max_rn_usd = float(opt_cfg.get("tier1_max_rn_friction_usd", 12.0))
+    t1_max_rn_pct = float(opt_cfg.get("tier1_max_rn_friction_pct", 0.08))
+    min_wr = float(opt_cfg.get("min_win_rate_pct", 42.0))
 
     tk = yf.Ticker(symbol)
     spot, spot_source = _fetch_live_unadjusted_spot(tk, screener_spot)
@@ -748,30 +880,56 @@ def scan_symbol_options(
     picked = _pick_expiry(
         exps,
         today,
-        min_dte=int(opt_cfg.get("min_dte", 25)),
-        max_dte=int(opt_cfg.get("max_dte", 52)),
+        min_dte=int(opt_cfg.get("min_dte", 21)),
+        max_dte=int(opt_cfg.get("max_dte", 56)),
         ideal_dte=int(opt_cfg.get("ideal_dte", 38)),
+        earnings_date=next_earn,
+        pre_earnings_min_dte=int(opt_cfg.get("pre_earnings_min_dte", 18)),
+        pre_earnings_buffer_days=int(opt_cfg.get("pre_earnings_buffer_days", 2)),
     )
     if not picked:
         return {"symbol": symbol, "status": "no_options"}
     expiry, dte = picked
     t_years = max(dte, 1) / 365.0
 
-    chain = retry_call(
-        lambda: tk.option_chain(expiry),
-        max_attempts=3,
-        base_delay=1.0,
-        label=f"options.chain:{symbol}:{expiry}",
-        logger=LOG,
-    )
     yz_forecast_pct = float(vol_stats["yz_forecast"])
     hv_fallback = max(0.14, yz_forecast_pct / 100.0)
 
-    call_legs = _prepare_liquid_legs(chain.calls, spot, t_years, "call", hv_fallback, slip_frac, max_sp_pct, min_oi, r_free, div_yield)
-    put_legs = _prepare_liquid_legs(chain.puts, spot, t_years, "put", hv_fallback, slip_frac, max_sp_pct, min_oi, r_free, div_yield)
+    def _scan_expiry(exp_str: str, exp_dte: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        t_y = max(exp_dte, 1) / 365.0
+        ch = retry_call(
+            lambda: tk.option_chain(exp_str),
+            max_attempts=3,
+            base_delay=1.0,
+            label=f"options.chain:{symbol}:{exp_str}",
+            logger=LOG,
+        )
+        c_legs = _prepare_liquid_legs(ch.calls, spot, t_y, "call", hv_fallback, slip_frac, max_sp_pct, min_oi, r_free, div_yield)
+        p_legs = _prepare_liquid_legs(ch.puts, spot, t_y, "put", hv_fallback, slip_frac, max_sp_pct, min_oi, r_free, div_yield)
+        return (
+            _search_optimal_debit_spread(c_legs, spot, t_y, exp_dte, exp_str, vol_stats, "BULL", opt_cfg, div_yield=div_yield, r=r_free),
+            _search_optimal_debit_spread(p_legs, spot, t_y, exp_dte, exp_str, vol_stats, "BEAR", opt_cfg, div_yield=div_yield, r=r_free),
+        )
 
-    bcs_data = _search_optimal_debit_spread(call_legs, spot, t_years, dte, expiry, vol_stats, "BULL", opt_cfg, div_yield=div_yield, r=r_free)
-    bps_data = _search_optimal_debit_spread(put_legs, spot, t_years, dte, expiry, vol_stats, "BEAR", opt_cfg, div_yield=div_yield, r=r_free)
+    bcs_data, bps_data = _scan_expiry(expiry, dte)
+
+    # If a pre-earnings weekly had thin OI and failed to form the aligned spread, fall back to the liquid monthly (flagged earnings_before_exp -> TIER_2/TIER_3, never TIER_1)
+    need_fallback = (bear_passed and not bps_data) or (bull_passed and not bcs_data) or (not bear_passed and not bull_passed and not bcs_data and not bps_data)
+    if need_fallback and next_earn:
+        monthly_fb = _pick_expiry(
+            exps,
+            today,
+            min_dte=int(opt_cfg.get("min_dte", 21)),
+            max_dte=int(opt_cfg.get("max_dte", 56)),
+            ideal_dte=int(opt_cfg.get("ideal_dte", 38)),
+            earnings_date=None,
+        )
+        if monthly_fb and monthly_fb[0] != expiry:
+            fb_bcs, fb_bps = _scan_expiry(monthly_fb[0], monthly_fb[1])
+            if (bear_passed and fb_bps) or (bull_passed and fb_bcs) or (not bear_passed and not bull_passed and (fb_bcs or fb_bps)):
+                expiry, dte = monthly_fb
+                t_years = max(dte, 1) / 365.0
+                bcs_data, bps_data = fb_bcs, fb_bps
 
     # STRICT v5.2 Direction Routing — NEVER silently flip BULL_ALPHA to Bear Put or BEAR_SHORT to Bull Call!
     if bear_passed:
@@ -844,29 +1002,36 @@ def scan_symbol_options(
     rec_reason = (
         f"開倉成本 ${chosen['max_risk_1c']:.0f}/張（{sl_desc}），"
         f"GTC +{tp_pct_lbl}% 止盈淨賺 +${chosen['managed_tp_1c']:.0f}、到期最高 +${chosen['max_profit_1c']:.0f}（R:R {chosen['reward_risk_ratio']:.2f}x）；"
-        f"3年路徑回測：勝率 {chosen['emp_touch_pop']}%（TP {chosen['emp_tp_rate']}% / SL {chosen['emp_sl_rate']}% / 換月 {chosen['emp_roll_rate']}%），"
-        f"漂移中性 EV ${chosen['rn_ev_1c']:+.0f} / 實證 EV ${chosen['emp_ev_1c']:+.0f}；至 {chosen['roll_exit_date']} 換月。"
+        f"3年順勢路徑：勝率 {chosen['cond_emp_touch_pop']}% / 條件EV ${chosen['cond_emp_ev_1c']:+.0f}（無條件 {chosen['emp_touch_pop']}% / ${chosen['emp_ev_1c']:+.0f}，漂移中性摩擦 ${chosen['rn_ev_1c']:+.0f}）；至 {chosen['roll_exit_date']} 換月。"
     )
 
-    # Strict v5.2 Small-Account Tiering: zero NEUTRAL_SKIP ETF backdoor, require live NBBO & tight spread for TIER_1!
+    # Strict v5.3 Small-Account Tiering: hybrid live NBBO liquidity + RN fairness cap + trend-conditioned 3Y edge + zero earnings gamble!
     imminent_earn_before_roll = (days_to_earn is not None) and (0 <= days_to_earn <= max(14, dte - 14))
+    t1_liq_ok = _passes_tier1_liquidity(
+        chosen["quote_source"], chosen["avg_spread_pct"], chosen["max_leg_spread_sh"], opt_cfg
+    )
+    rn_floor = -max(t1_max_rn_usd, t1_max_rn_pct * chosen["max_risk_1c"])
+    rn_fair_ok = chosen["rn_ev_1c"] >= rn_floor
+    cond_edge_ok = (chosen["cond_emp_ev_1c"] > 0.0) and (chosen["cond_emp_touch_pop"] >= min_wr)
+
     if (
-        imminent_earn_before_roll
-        or chosen["avg_spread_pct"] > t2_max_sp
-        or chosen["emp_ev_1c"] <= 0
-        or chosen["emp_touch_pop"] < min_wr
-    ):
-        tier = "TIER_3"
-    elif (
         dir_aligned
-        and chosen["quote_source"] == "live_nbbo"
+        and t1_liq_ok
         and chosen["max_risk_1c"] <= tier1_cap
-        and chosen["reward_risk_ratio"] >= 1.20
-        and chosen["managed_ev_1c"] >= min_ev_t1
-        and chosen["avg_spread_pct"] <= t1_max_sp
+        and chosen["reward_risk_ratio"] >= min_rr_req
+        and rn_fair_ok
+        and cond_edge_ok
         and not earnings_before_exp
+        and not imminent_earn_before_roll
     ):
         tier = "TIER_1"
+    elif (
+        imminent_earn_before_roll
+        or (not t1_liq_ok and chosen["avg_spread_pct"] > t2_max_sp)
+        or chosen["cond_emp_ev_1c"] <= 0.0
+        or chosen["cond_emp_touch_pop"] < min_wr
+    ):
+        tier = "TIER_3"
     else:
         tier = "TIER_2"
 
@@ -923,7 +1088,10 @@ def scan_symbol_options(
         "primary_emp_roll_rate": chosen["emp_roll_rate"],
         "primary_rn_ev_1c": chosen["rn_ev_1c"],
         "primary_emp_ev_1c": chosen["emp_ev_1c"],
+        "primary_cond_emp_ev_1c": chosen["cond_emp_ev_1c"],
+        "primary_cond_emp_touch_pop": chosen["cond_emp_touch_pop"],
         "primary_spread_pct": chosen["avg_spread_pct"],
+        "primary_max_leg_spread_sh": chosen["max_leg_spread_sh"],
         "primary_rr_ratio": chosen["reward_risk_ratio"],
         "primary_managed_rr": chosen["managed_rr_ratio"],
         "primary_ev_1c": chosen["managed_ev_1c"],
@@ -938,6 +1106,13 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None,
     date_str = run_date or datetime.now().strftime("%Y-%m-%d")
     today = datetime.strptime(date_str, "%Y-%m-%d")
     opt_cfg = settings.get("options", {})
+    opt_strat_cfg = settings.get("options_strategy", {})
+    emp_window_days = int(
+        opt_cfg.get(
+            "empirical_ev_window_days",
+            opt_strat_cfg.get("empirical_ev_window_days", 756),
+        )
+    )
     r_free = float(settings.get("backtest", {}).get("risk_free_rate_annual", 0.042))
 
     storage = QuantStorage(
@@ -960,7 +1135,11 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None,
     fu_df = safe_read_csv(resolve_path(settings, "csv_dir") / "fundamentals_latest.csv")
     fu_df = fu_df.set_index("symbol") if not fu_df.empty else pd.DataFrame()
 
-    vol_map = {sym: compute_vol_and_empirical_dist(storage.get_ohlcv(sym)) for sym in target_symbols if sym in sc_df.index}
+    vol_map = {
+        sym: compute_vol_and_empirical_dist(storage.get_ohlcv(sym), max_bars=emp_window_days)
+        for sym in target_symbols
+        if sym in sc_df.index
+    }
 
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []

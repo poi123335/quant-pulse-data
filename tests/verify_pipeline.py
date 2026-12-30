@@ -15,7 +15,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.backtest.engine import build_live_barbell_portfolio, run_batch_backtest
+from src.backtest.engine import (
+    _construct_synthetic_debit_ticket,
+    _prepare_barbell_universe,
+    build_live_barbell_portfolio,
+    run_batch_backtest,
+    run_walkforward_barbell_backtest,
+)
 from src.charts.analytics import analyze_candles, compute_channel_lines
 from src.charts.short_selling import _get_tw_short_data, _get_us_short_data
 from src.collectors.auto_catalysts import build_auto_catalysts
@@ -23,6 +29,8 @@ from src.config_loader import load_settings
 from src.dashboard.build_dashboard import export_dashboard
 from src.options.premium_scanner import (
     _bs_vertical_np,
+    _passes_tier1_liquidity,
+    _pick_expiry,
     bs_greeks,
     compute_vol_and_empirical_dist,
     scan_symbol_options,
@@ -31,6 +39,7 @@ from src.options.premium_scanner import (
 from src.regime.macro_regime import compute_historical_regime_series
 from src.screener.trend_screener import run_screening
 from src.storage.db import QuantStorage
+from src.utils.market_calendar import check_monotonic_freshness, is_nyse_trading_day, nyse_holidays
 from src.utils.resilience import atomic_write_json, atomic_write_text, retry_call, safe_read_json
 
 
@@ -369,6 +378,230 @@ def verify_charts_module_fixes() -> None:
     print("[PASS] Charts module fixes (log channel, TWSE >100% guard, FINRA wording) verified.")
 
 
+def verify_10y_upgrade_guards() -> None:
+    # (a) premium_scanner slices empirical arrays to <= 756 bars even when DB holds 2,800 bars
+    df_2800 = _make_series(2800, 100.0, 0.0004, 0.012, 20_000_000, seed=77, end_date="2026-12-29")
+    vs_default = compute_vol_and_empirical_dist(df_2800)
+    assert len(vs_default["close_arr"]) == 756, f"Expected <=756 bars, got {len(vs_default['close_arr'])}"
+    assert len(vs_default["high_arr"]) == 756 and len(vs_default["low_arr"]) == 756
+    vs_custom = compute_vol_and_empirical_dist(df_2800, max_bars=500)
+    assert len(vs_custom["close_arr"]) == 500
+
+    # (b) macro_regime percentage slope200 is strictly scale-invariant ($180 vs $730 SPY)
+    spy_730 = _make_series(400, 730.0, 0.0002, 0.012, 50_000_000, seed=88, end_date="2026-12-29")
+    spy_180 = spy_730.copy()
+    scale = 180.0 / 730.0
+    for col in ("open", "high", "low", "close"):
+        spy_180[col] = spy_730[col] * scale
+    vix_s = pd.DataFrame(
+        {
+            "trade_date": spy_730["trade_date"],
+            "open": 18.0, "high": 19.0, "low": 17.0, "close": 18.0,
+            "volume": 0.0, "turnover": 0.0,
+        }
+    )
+    reg_730 = compute_historical_regime_series(spy_730, vix_s)["regime"].tolist()
+    reg_180 = compute_historical_regime_series(spy_180, vix_s)["regime"].tolist()
+    assert reg_730 == reg_180, "macro_regime is NOT scale-invariant across $180 vs $730 SPY!"
+
+    # (c) Split-adjusted low-price (<$50) ticket construction works cleanly (e.g. 2016 NVDA at $3.50)
+    low_px_ticket = _construct_synthetic_debit_ticket(
+        "NVDA", "Semiconductors", spot=3.50, yz_vol=0.32, direction="BULL", max_debit_usd=240.0
+    )
+    assert low_px_ticket is not None and low_px_ticket["px_scale"] > 20.0, f"Low-price ticket failed: {low_px_ticket}"
+
+    # (d) Engine dynamic ^IRX vs static 4.2%, late-IPO zero-perturbation, and 10Y portfolio_bt contract
+    base_settings = load_settings()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        settings = json.loads(json.dumps(base_settings))
+        settings["_project_root"] = str(tmp_path)
+        settings["backtest"]["lookback_trading_days"] = 2520
+        settings["backtest"]["risk_free_rate_annual"] = 0.042
+        settings["paths"]["db_path"] = str(tmp_path / "data" / "quant_data.db")
+        settings["paths"]["csv_dir"] = str(tmp_path / "data" / "csv")
+
+        storage = QuantStorage(settings["paths"]["db_path"], settings["paths"]["csv_dir"])
+        n_full = 2800
+        spy_full = _make_series(n_full, 200.0, 0.00045, 0.010, 60_000_000, seed=201, end_date="2026-12-29")
+        storage.upsert_ohlcv("SPY", "US", spy_full, source="test")
+        storage.upsert_ohlcv(
+            "VIX", "BENCHMARK",
+            pd.DataFrame({"trade_date": spy_full["trade_date"], "open": 17.0, "high": 18.0, "low": 16.0, "close": 17.0, "volume": 0.0, "turnover": 0.0}),
+            source="test",
+        )
+        full_specs = [
+            ("SPY", None),
+            ("QQQ", _make_series(n_full, 120.0, 0.0006, 0.012, 45_000_000, seed=202, end_date="2026-12-29")),
+            ("LEAD1", _make_series(n_full, 100.0, 0.0009, 0.013, 30_000_000, seed=203, end_date="2026-12-29")),
+            ("LEAD2", _make_series(n_full, 80.0, 0.0007, 0.011, 25_000_000, seed=204, end_date="2026-12-29")),
+            ("MID1", _make_series(n_full, 70.0, 0.0002, 0.011, 20_000_000, seed=205, end_date="2026-12-29")),
+            ("WEAK1", _make_series(n_full, 150.0, -0.0004, 0.013, 20_000_000, seed=206, end_date="2026-12-29")),
+        ]
+        for sym, df_s in full_specs:
+            if df_s is not None:
+                storage.upsert_ohlcv(sym, "US", df_s, source="test")
+
+        wl_base = [{"symbol": s, "sector": "Technology" if s != "SPY" else "Macro ETF"} for s, _ in full_specs]
+        uni_base = _prepare_barbell_universe(storage, wl_base, settings)
+        assert uni_base is not None
+
+        # Add 3 late-IPO symbols (1,200 bars only -> NaN for first 1,600 bars!)
+        late_syms = ["LATE1", "LATE2", "LATE3"]
+        for k, lsym in enumerate(late_syms):
+            storage.upsert_ohlcv(
+                lsym, "US",
+                _make_series(1200, 40.0, 0.0008, 0.015, 15_000_000, seed=210 + k, end_date="2026-12-29"),
+                source="test",
+            )
+        wl_with_late = wl_base + [{"symbol": s, "sector": "Financials"} for s in late_syms]
+        uni_late = _prepare_barbell_universe(storage, wl_with_late, settings)
+        assert uni_late is not None
+
+        # Pre-IPO (idx=500) and partial-IPO (ipo_idx + 150 < 252 bars): ZERO perturbation on full-history signals!
+        ipo_idx = n_full - 1200
+        for check_idx in (500, ipo_idx + 150):
+            b0, s0, _ = uni_base["daily_signals"][check_idx]
+            b1, s1, _ = uni_late["daily_signals"][check_idx]
+            assert b0 == b1 and s0 == s1, f"Late-IPO perturbed full-history signals at idx={check_idx}: {b0} vs {b1}"
+            assert all(sym not in late_syms for _, sym in b1 + s1), f"Late-IPO entered early at idx={check_idx}!"
+
+        # Static fallback backtest (no IRX in DB yet)
+        bt_static = run_walkforward_barbell_backtest(storage, wl_with_late, settings)
+        assert bt_static["rf_rate_source"] == "static_fallback"
+        assert bt_static["avg_rf_rate_pct"] == 4.2
+
+        # Now insert low-rate ^IRX (0.10% -> 0.10 in Yahoo percentage points) and verify dynamic rate takes effect!
+        irx_df = pd.DataFrame(
+            {
+                "trade_date": spy_full["trade_date"],
+                "open": 0.10, "high": 0.12, "low": 0.05, "close": 0.10,
+                "volume": 0.0, "turnover": 0.0,
+            }
+        )
+        storage.upsert_ohlcv("IRX", "BENCHMARK", irx_df, source="test")
+        bt_irx = run_walkforward_barbell_backtest(storage, wl_with_late, settings)
+        assert bt_irx["rf_rate_source"] == "^IRX_dynamic"
+        assert bt_irx["avg_rf_rate_pct"] == 0.1
+        assert bt_irx["avg_cash_interest_usd"] < bt_static["avg_cash_interest_usd"] * 0.25, (
+            f"Dynamic IRX cash interest did not drop: {bt_irx['avg_cash_interest_usd']} vs {bt_static['avg_cash_interest_usd']}"
+        )
+
+        # Verify all new 10Y portfolio_bt shared-contract keys & strict JSON finite values
+        assert bt_irx["lookback_years"] >= 9.5
+        assert isinstance(bt_irx["survivorship_note_zh"], str) and len(bt_irx["survivorship_note_zh"]) > 10
+        assert len(bt_irx["annual_returns"]) >= 9
+        for row in bt_irx["annual_returns"]:
+            assert {"year", "port_pct", "spy_pct", "excess_pct", "port_dd_pct", "spy_dd_pct"}.issubset(row.keys())
+        crisis_labels = {c["label"] for c in bt_irx["crisis_stress"]}
+        assert crisis_labels == {"2018 Q4", "2020 COVID", "2022 Bear"}, f"Missing crisis episodes: {crisis_labels}"
+        assert 200 <= len(bt_irx["curve"]) <= 280, f"Unexpected curve len: {len(bt_irx['curve'])}"
+        json.dumps(bt_irx, allow_nan=False)
+
+    print(
+        f"[PASS] 10Y upgrade guards verified (scanner<=756, scale-invariant regime, "
+        f"late-IPO 0-perturbation, IRX dynamic cash ${bt_irx['avg_cash_interest_usd']:.0f} vs static ${bt_static['avg_cash_interest_usd']:.0f}, "
+        f"{len(bt_irx['annual_returns'])} annual rows, {len(bt_irx['crisis_stress'])} crises, {len(bt_irx['curve'])} curve pts)."
+    )
+
+
+def verify_p0_market_calendar_and_tier1_unlock() -> None:
+    from datetime import date, datetime, timedelta
+
+    # (a) NYSE Holiday Calendar & Monotonic Freshness Guard (P0 #1)
+    assert not is_nyse_trading_day(date(2026, 12, 25)), "2026-12-25 Christmas must be a holiday!"
+    assert not is_nyse_trading_day(date(2026, 4, 3)), "2026-04-03 Good Friday must be a holiday!"
+    assert is_nyse_trading_day(date(2026, 12, 29)), "2026-12-29 Tuesday must be a trading day!"
+    assert date(2026, 12, 25) in nyse_holidays(2026) and date(2026, 4, 3) in nyse_holidays(2026)
+
+    old_dec29 = {"run_date": "2026-12-29", "macro_regime": {"as_of_date": "2026-12-29"}, "options": [{"symbol": "SPY"}]}
+    new_dec28 = {"run_date": "2026-12-29", "macro_regime": {"as_of_date": "2026-12-28"}, "options": [{"symbol": "SPY"}]}
+    new_dec29_empty = {"run_date": "2026-12-29", "macro_regime": {"as_of_date": "2026-12-29"}, "options": []}
+    new_dec30 = {"run_date": "2026-12-30", "macro_regime": {"as_of_date": "2026-12-30"}, "options": [{"symbol": "SPY"}]}
+
+    ok_rev, msg_rev = check_monotonic_freshness(old_dec29, new_dec28)
+    assert not ok_rev and "stale_t_minus_1_reversion" in msg_rev, f"T-1 reversion not blocked: {(ok_rev, msg_rev)}"
+    ok_emp, msg_emp = check_monotonic_freshness(old_dec29, new_dec29_empty)
+    assert not ok_emp and "empty_options_overwrite_blocked" in msg_emp, f"Empty options overwrite not blocked: {(ok_emp, msg_emp)}"
+    ok_fwd, _ = check_monotonic_freshness(old_dec29, new_dec30)
+    assert ok_fwd, "Forward date update unexpectedly blocked!"
+
+    # (b) 21-56 DTE window mathematically guarantees a 3rd-Friday monthly exists on EVERY day of the year!
+    third_fridays = []
+    for yr in (2026, 2027):
+        for mo in range(1, 13):
+            for day in range(15, 22):
+                d = date(yr, mo, day)
+                if d.weekday() == 4:
+                    third_fridays.append(d.isoformat())
+    exps_tuple = tuple(third_fridays)
+    for offset in range(365):
+        day_dt = datetime(2026, 1, 1) + timedelta(days=offset)
+        picked = _pick_expiry(exps_tuple, day_dt, min_dte=21, max_dte=56, ideal_dte=38)
+        assert picked is not None and 21 <= picked[1] <= 56, f"3rd-Friday gap on {day_dt.date()}: {picked}"
+
+    # (c) Pre-earnings expiry selection avoids crossing earnings when a clean >=18 DTE expiry exists
+    cand_exps = ("2027-01-15", "2027-01-22", "2027-01-29", "2027-02-19")
+    picked_pre = _pick_expiry(
+        cand_exps, datetime(2026, 12, 29),
+        min_dte=21, max_dte=56, ideal_dte=38,
+        earnings_date="2027-01-29", pre_earnings_min_dte=18, pre_earnings_buffer_days=2,
+    )
+    assert picked_pre == ("2027-01-22", 24), f"Expected pre-earnings 2027-01-22 (24d), got {picked_pre}"
+
+    # (d) Hybrid Tier-1 liquidity: passes $0.05 tick at 6.5%/8.5% spread, rejects wide 12% / $0.20 spread
+    opt_cfg = load_settings()["options"]
+    assert _passes_tier1_liquidity("live_nbbo", 6.5, 0.05, opt_cfg) is True
+    assert _passes_tier1_liquidity("live_nbbo", 8.5, 0.05, opt_cfg) is True
+    assert _passes_tier1_liquidity("live_nbbo", 12.0, 0.05, opt_cfg) is False
+    assert _passes_tier1_liquidity("live_nbbo", 8.5, 0.20, opt_cfg) is False
+    assert _passes_tier1_liquidity("last_fallback", 3.0, 0.05, opt_cfg) is False
+
+    # (e) Trend-conditioned Bear Put EV: strong 2.5Y bull + 0.5Y bear regime -> unconditional Bear Put EV < 0,
+    #     but downtrend-conditioned (close < MA50) Bear Put EV > 0!
+    n_bull, n_bear = 580, 176
+    dates = pd.bdate_range(end="2026-12-29", periods=n_bull + n_bear)
+    bull_r = np.full(n_bull, 0.0018)
+    bear_r = np.full(n_bear, -0.0032)
+    closes = 100.0 * np.cumprod(1.0 + np.concatenate([bull_r, bear_r]))
+    regime_df = pd.DataFrame(
+        {
+            "trade_date": dates.strftime("%Y-%m-%d"),
+            "open": closes,
+            "high": closes * 1.004,
+            "low": closes * 0.996,
+            "close": closes,
+            "volume": 5_000_000.0,
+            "turnover": closes * 5_000_000.0,
+        }
+    )
+    vs_reg = compute_vol_and_empirical_dist(regime_df, max_bars=756)
+    bear_mask = np.isfinite(vs_reg["ma50_arr"]) & (vs_reg["close_arr"] < vs_reg["ma50_arr"])
+    sim_uncond = simulate_double_barrier_ev(
+        spot=100.0, k_long=100.0, k_short=95.0, dte=38, roll_dte=14,
+        exec_debit=2.10, gtc_tp_sh=3.46, gtc_sl_sh=1.26,
+        iv_long=0.25, iv_short=0.25, r=0.042, q=0.0,
+        vol_stats=vs_reg, direction="BEAR", rt_comm=2.60, exit_slip_sh=0.02,
+        drift_neutral=False, use_option_sl=False,
+    )
+    sim_cond = simulate_double_barrier_ev(
+        spot=100.0, k_long=100.0, k_short=95.0, dte=38, roll_dte=14,
+        exec_debit=2.10, gtc_tp_sh=3.46, gtc_sl_sh=1.26,
+        iv_long=0.25, iv_short=0.25, r=0.042, q=0.0,
+        vol_stats=vs_reg, direction="BEAR", rt_comm=2.60, exit_slip_sh=0.02,
+        drift_neutral=False, use_option_sl=False, start_mask=bear_mask,
+    )
+    assert sim_uncond["ev_1c"] < 0 and sim_cond["ev_1c"] > 0, (
+        f"Conditional Bear Put EV guard failed: uncond={sim_uncond}, cond={sim_cond}"
+    )
+
+    print(
+        f"[PASS] P0 market_calendar & TIER_1 unlock guards verified "
+        f"(holidays/monotonic OK, 365/365d 3rd-Fri coverage, pre-earnings 2027-01-22, "
+        f"hybrid NBBO spread OK, Bear Put uncond EV=${sim_uncond['ev_1c']:+.1f} -> cond EV=${sim_cond['ev_1c']:+.1f})."
+    )
+
+
 if __name__ == "__main__":
     verify_resilience_utilities()
     verify_workflow_syntax()
@@ -376,4 +609,6 @@ if __name__ == "__main__":
     verify_double_barrier_and_no_flip()
     verify_pipeline_e2e_v52()
     verify_charts_module_fixes()
+    verify_10y_upgrade_guards()
+    verify_p0_market_calendar_and_tier1_unlock()
     print("ALL V5.2 VERIFICATION CHECKS PASSED.")

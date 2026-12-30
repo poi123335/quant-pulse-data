@@ -2,7 +2,7 @@
 Evaluates point-in-time US (`SPY`, `QQQ`, `VIX`, `TNX`) and HK (`2800.HK`) market regimes
 with Yang-Zhang OHLC volatility, VIX term/momentum ratio, and structural trend alignment.
 Zero look-ahead bias so the exact same regime classifier drives both live allocation and
-the 2-year walk-forward portfolio backtester.
+the multi-year walk-forward portfolio backtester.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def compute_historical_regime_series(
     s["spy_ret"] = c.pct_change().fillna(0.0)
     s["spy_ma50"] = c.rolling(50, min_periods=20).mean()
     s["spy_ma200"] = c.rolling(200, min_periods=60).mean()
-    s["spy_ma200_slope"] = s["spy_ma200"] - s["spy_ma200"].shift(20)
+    s["spy_ma200_slope_pct"] = s["spy_ma200"] / s["spy_ma200"].shift(20).replace(0, np.nan) - 1.0
     s["spy_yz20"] = yang_zhang_vol_series(s.reset_index(), 20).values
 
     if vix_df is not None and not vix_df.empty:
@@ -88,7 +88,7 @@ def compute_historical_regime_series(
         px = float(row.spy_close)
         m50 = float(row.spy_ma50) if pd.notna(row.spy_ma50) else px
         m200 = float(row.spy_ma200) if pd.notna(row.spy_ma200) else px
-        slope200 = float(row.spy_ma200_slope) if pd.notna(row.spy_ma200_slope) else 0.0
+        slope200_pct = float(row.spy_ma200_slope_pct) if pd.notna(row.spy_ma200_slope_pct) else 0.0
         vix = float(row.vix_close) if pd.notna(row.vix_close) else 18.0
         vr = float(row.vix_ratio20) if pd.notna(row.vix_ratio20) else 1.0
         yz = float(row.spy_yz20) if pd.notna(row.spy_yz20) else 0.16
@@ -102,7 +102,7 @@ def compute_historical_regime_series(
             regimes.append("RISK_OFF")
             exposures.append(0.25)
         # 2) RISK_ON: Intact rising 200d secular bull market (including constructive bull pullbacks to MA50!) with VIX < 23.5
-        elif px >= m200 and slope200 >= -0.5 and vix < 23.5:
+        elif px >= m200 and slope200_pct >= -0.001 and vix < 23.5:
             regimes.append("RISK_ON")
             exposures.append(0.95)
         # 3) NEUTRAL_CHOP: Transitional or elevated-vol choppy market

@@ -20,26 +20,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Resolve America/New_York trading date (resilient to GitHub cron delay)
-        id: tz_check
-        run: |
-          python3 - << 'EOF'
-          import os
-          from datetime import datetime
-          from zoneinfo import ZoneInfo
-          event = os.environ.get("GITHUB_EVENT_NAME", "")
-          ny_now = datetime.now(ZoneInfo("America/New_York"))
-          # Always run on weekday or manual dispatch (never skip when GitHub queues cron past :59)
-          should_run = (event != "schedule") or (ny_now.weekday() < 5)
-          print(f"Event={event}, NY_Time={ny_now.isoformat()}, should_run={should_run}")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"run={'true' if should_run else 'false'}\n")
-              fh.write(f"run_date={ny_now.strftime('%Y-%m-%d')}\n")
-          EOF
-
       - name: Checkout repository
-        if: steps.tz_check.outputs.run == 'true'
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Resolve America/New_York trading date & NYSE holiday check
+        id: tz_check
+        run: python3 src/utils/market_calendar.py --check-schedule
 
       - name: Set up Python 3.11
         if: steps.tz_check.outputs.run == 'true'
@@ -79,12 +67,39 @@ jobs:
       - name: Commit & Push Lightweight Live JSON/HTML for QuantPulse Android App
         if: steps.tz_check.outputs.run == 'true'
         run: |
+          verify_monotonic() {
+            git fetch origin main
+            rm -f /tmp/origin_dashboard.json
+            if git cat-file -e origin/main:reports/dashboard_data_latest.json 2>/dev/null; then
+              git show origin/main:reports/dashboard_data_latest.json > /tmp/origin_dashboard.json
+            fi
+            set +e
+            python src/utils/market_calendar.py --check-monotonic /tmp/origin_dashboard.json reports/dashboard_data_latest.json
+            MONOTONIC_RC=$?
+            set -e
+            if [ "$MONOTONIC_RC" -eq 2 ]; then
+              echo "Skipping commit/push: monotonic freshness guard blocked stale T-1 or empty-options overwrite."
+              exit 0
+            elif [ "$MONOTONIC_RC" -ne 0 ]; then
+              echo "ERROR: monotonic freshness check failed unexpectedly (exit $MONOTONIC_RC)." >&2
+              exit "$MONOTONIC_RC"
+            fi
+          }
+
+          verify_monotonic
+          PRE_REMOTE=$(git rev-parse origin/main)
+
           git config user.name "QuantPulse-v5-Bot"
           git config user.email "quantpulse-bot@users.noreply.github.com"
           git add reports/dashboard_data_latest.json reports/dashboard_latest.html
           if ! git diff --cached --quiet; then
             git commit -m "chore(v5-cloud): automated Barbell Debit Spread sync (${{ steps.tz_check.outputs.run_date }})"
             git pull --rebase --autostash origin main
+            POST_REMOTE=$(git rev-parse origin/main)
+            if [ "$PRE_REMOTE" != "$POST_REMOTE" ]; then
+              echo "Remote origin/main advanced ($PRE_REMOTE -> $POST_REMOTE); re-verifying monotonic freshness..."
+              verify_monotonic
+            fi
             git push origin main
           else
             echo "No changes in dashboard_data_latest.json."

@@ -273,6 +273,32 @@
       font-size: 12px;
       flex-shrink: 0;
     }
+    .bt-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .bt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .bt-table th, .bt-table td {
+      padding: 7px 9px;
+      text-align: right;
+      border-bottom: 1px solid var(--line);
+    }
+    .bt-table th:first-child, .bt-table td:first-child { text-align: left; }
+    .bt-table th {
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-weight: 700;
+      background: var(--surface-soft);
+    }
+    .bt-table tr:last-child td { border-bottom: none; }
+    .pos-txt { color: var(--mint); font-weight: 700; }
+    .neg-txt { color: var(--bear); font-weight: 700; }
   </style>
 </head>
 <body class="theme-light">
@@ -465,11 +491,14 @@
         </div>
       </div>
 
-      <!-- Simple 2-Year Equity Chart -->
+      <!-- Dynamic Multi-Year Equity Chart -->
       <div class="glass-card" style="padding:16px;">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <div>
-            <h2 style="margin:0;font-size:16px;font-weight:800;">📈 $8,000 槓鈴 2 年成績（vs 標普 SPY）</h2>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 id="eqChartTitle" style="margin:0;font-size:16px;font-weight:800;">📈 $8,000 槓鈴回測成績（vs 標普 SPY）</h2>
+              <span id="rfRateBadge" class="badge badge-soft hidden"></span>
+            </div>
             <p id="chartSub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);"></p>
           </div>
           <div style="display:flex;gap:12px;font-size:12px;font-weight:700;">
@@ -485,6 +514,12 @@
 
       <!-- 4 Clean Headline Metrics -->
       <div id="simpleMetricsGrid" class="grid-4"></div>
+
+      <!-- Survivorship Bias & Dynamic Late-IPO Disclosure -->
+      <div id="survivorshipBanner" class="hidden glass-card" style="padding:11px 14px;font-size:12px;line-height:1.55;background:var(--warn-bg);border-color:rgba(217,119,6,0.34);color:var(--ink);"></div>
+
+      <!-- Crisis Stress & Annual Returns Tables -->
+      <div id="crisisAnnualWrap" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
 
       <!-- Advanced Details Collapsed by Default (Honest v5.2 Transparency!) -->
       <details class="glass-card" style="padding:14px 16px;">
@@ -531,6 +566,31 @@
     function fmt(v, d = 2) {
       if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
       return Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    }
+    function fmtPct(v, d = 1) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      return `${fmt(v, d)}%`;
+    }
+    function fmtSignedPct(v, d = 1) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      const n = Number(v);
+      return `${n >= 0 ? "+" : ""}${fmt(n, d)}%`;
+    }
+    function getLookbackYears(pf) {
+      const p = pf || {};
+      const raw = Number(p.lookback_years);
+      if (Number.isFinite(raw) && raw > 0) return Math.round(raw * 10) / 10;
+      const td = Number(p.trading_days);
+      if (Number.isFinite(td) && td > 0) return Math.round((td / 252) * 10) / 10;
+      return 2;
+    }
+    function formatYearsLabel(yrs) {
+      const rounded = Math.round(yrs * 10) / 10;
+      const str = Math.abs(rounded - Math.round(rounded)) < 0.05 ? String(Math.round(rounded)) : rounded.toFixed(1);
+      return { zh: `${str} 年`, en: `${str}Y`, num: str };
+    }
+    function escHtml(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
     function applyTheme(t) {
@@ -719,6 +779,10 @@
 
     function renderToday() {
       const pf = PORT_BT || {};
+      const yr = formatYearsLabel(getLookbackYears(pf));
+      const portRet = pf.portfolio_total_return_pct ?? 0;
+      const spyRet = pf.spy_total_return_pct ?? 0;
+      const spyCmp = portRet >= spyRet ? "跑贏" : "對比";
       const f = computeFittedBasket();
       document.getElementById("kpiStrip").innerHTML = `
         <div class="kpi-tile kpi-mint">
@@ -732,9 +796,9 @@
           <div style="font-size:12px;opacity:.92;margin-top:2px;">目標最高賺 +$${fmt(f.maxP, 0)}</div>
         </div>
         <div class="kpi-tile kpi-sakura">
-          <div style="font-size:12px;opacity:.92;font-weight:700;">📈 2 年回測表現</div>
-          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%</div>
-          <div style="font-size:12px;opacity:.92;margin-top:2px;">跑贏標普 ${(pf.spy_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.spy_total_return_pct ?? 0, 1)}% 基準</div>
+          <div style="font-size:12px;opacity:.92;font-weight:700;">📈 ${yr.zh}回測表現</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">${fmtSignedPct(portRet, 1)}</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">${spyCmp}標普 ${fmtSignedPct(spyRet, 1)} 基準</div>
         </div>`;
 
       document.getElementById("targetPortSub").textContent =
@@ -870,26 +934,114 @@
 
     function renderRecord() {
       const pf = PORT_BT || {};
-      document.getElementById("chartSub").textContent =
-        `${pf.start_date || ''} 至 ${pf.end_date || ''}（5 相位平均 · 基準滑點 $${fmt(pf.baseline_slippage_sh ?? 0.04, 2)}/股）`;
+      const yr = formatYearsLabel(getLookbackYears(pf));
+      const initCap = pf.initial_capital ?? 8000;
+      document.getElementById("eqChartTitle").textContent =
+        `📈 $${fmt(initCap, 0)} 槓鈴 ${yr.zh}成績（vs 標普 SPY）`;
 
+      const rfBadge = document.getElementById("rfRateBadge");
+      if (pf.rf_rate_source || (pf.avg_rf_rate_pct !== undefined && pf.avg_rf_rate_pct !== null)) {
+        const isDyn = pf.rf_rate_source === "^IRX_dynamic";
+        const avgStr = (pf.avg_rf_rate_pct !== undefined && pf.avg_rf_rate_pct !== null) ? ` 均值 ${fmt(pf.avg_rf_rate_pct, 2)}%` : "";
+        rfBadge.className = `badge ${isDyn ? "badge-bull" : "badge-warn"}`;
+        rfBadge.textContent = isDyn ? `🏦 ^IRX 動態利率${avgStr}` : `🏦 靜態利率${avgStr}`;
+      } else {
+        rfBadge.className = "badge badge-soft hidden";
+        rfBadge.textContent = "";
+      }
+
+      document.getElementById("chartSub").textContent =
+        `${pf.start_date || ''} 至 ${pf.end_date || ''}（${yr.zh} · 5 相位平均 · 基準滑點 $${fmt(pf.baseline_slippage_sh ?? 0.04, 2)}/股）`;
+
+      const cagrTxt = (pf.portfolio_cagr_pct !== undefined && pf.portfolio_cagr_pct !== null)
+        ? ` · 年化 ${fmtSignedPct(pf.portfolio_cagr_pct, 1)}`
+        : "";
       document.getElementById("simpleMetricsGrid").innerHTML = [
-        ["2 年總回報", `${(pf.portfolio_total_return_pct ?? 0) >= 0 ? '+' : ''}${fmt(pf.portfolio_total_return_pct ?? 0, 1)}%`, `終值 $${fmt(pf.ending_equity ?? 0, 0)}`, "var(--mint)"],
+        [`${yr.zh}總回報`, fmtSignedPct(pf.portfolio_total_return_pct ?? 0, 1), `終值 $${fmt(pf.ending_equity ?? 0, 0)}${cagrTxt}`, "var(--mint)"],
         ["最大回撤", `${fmt(pf.portfolio_max_dd_pct ?? 0, 1)}%`, `標普 ${fmt(pf.spy_max_dd_pct ?? 0, 1)}%`, "var(--accent)"],
         ["交易勝率", `${fmt(pf.spread_win_rate_pct ?? 0, 1)}%`, `均 ${pf.total_spreads_traded ?? 0} 筆`, "#ec4899"],
         ["平均期權佔比", `${fmt(pf.avg_exposure_pct ?? 0, 1)}%`, "其餘現金收息", "#0ea5e9"],
       ].map(([k, v, s, col]) => `
         <div class="glass-card" style="padding:13px;text-align:center;">
-          <div style="font-size:11px;color:var(--ink-muted);font-weight:700;">${k}</div>
-          <div class="mono" style="font-size:20px;font-weight:900;color:${col};margin-top:3px;">${v}</div>
-          <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${s}</div>
+          <div style="font-size:11px;color:var(--ink-muted);font-weight:700;">${escHtml(k)}</div>
+          <div class="mono" style="font-size:20px;font-weight:900;color:${col};margin-top:3px;">${escHtml(v)}</div>
+          <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s)}</div>
         </div>`).join("");
+
+      const survEl = document.getElementById("survivorshipBanner");
+      if (pf.survivorship_note_zh) {
+        survEl.innerHTML = `<b>⚠️ 回測偏差與方法揭露：</b>${escHtml(pf.survivorship_note_zh)}`;
+        survEl.classList.remove("hidden");
+      } else {
+        survEl.classList.add("hidden");
+        survEl.innerHTML = "";
+      }
+
+      const caWrap = document.getElementById("crisisAnnualWrap");
+      const crisisList = Array.isArray(pf.crisis_stress) ? pf.crisis_stress : [];
+      const annualList = Array.isArray(pf.annual_returns) ? pf.annual_returns : [];
+      const pctCls = (v) => (Number(v) >= 0 ? "pos-txt" : "neg-txt");
+      const parts = [];
+      if (crisisList.length) {
+        parts.push(`
+          <div class="glass-card" style="padding:14px 16px;">
+            <h3 style="margin:0 0 8px;font-size:14px;font-weight:800;">🛡️ 歷史危機壓力測試（大熊市抗跌驗證）</h3>
+            <div class="bt-table-wrap">
+              <table class="bt-table mono">
+                <thead>
+                  <tr><th>危機區間</th><th>槓鈴回報</th><th>SPY 回報</th><th>槓鈴最大回撤</th><th>SPY 最大回撤</th></tr>
+                </thead>
+                <tbody>
+                  ${crisisList.map(c => `
+                    <tr>
+                      <td style="font-weight:700;">${escHtml(c.label)}</td>
+                      <td class="${pctCls(c.port_pct)}">${escHtml(fmtSignedPct(c.port_pct, 1))}</td>
+                      <td class="${pctCls(c.spy_pct)}">${escHtml(fmtSignedPct(c.spy_pct, 1))}</td>
+                      <td>${escHtml(fmtPct(c.port_dd_pct, 1))}</td>
+                      <td style="color:var(--ink-muted);">${escHtml(fmtPct(c.spy_dd_pct, 1))}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`);
+      }
+      if (annualList.length) {
+        parts.push(`
+          <div class="glass-card" style="padding:14px 16px;">
+            <h3 style="margin:0 0 8px;font-size:14px;font-weight:800;">📅 年度收益與回撤明細（${yr.zh}逐年對比 SPY）</h3>
+            <div class="bt-table-wrap">
+              <table class="bt-table mono">
+                <thead>
+                  <tr><th>年份</th><th>槓鈴回報</th><th>SPY 回報</th><th>超額表現</th><th>槓鈴回撤</th><th>SPY 回撤</th></tr>
+                </thead>
+                <tbody>
+                  ${annualList.map(r => `
+                    <tr>
+                      <td style="font-weight:800;">${escHtml(r.year)}</td>
+                      <td class="${pctCls(r.port_pct)}">${escHtml(fmtSignedPct(r.port_pct, 1))}</td>
+                      <td class="${pctCls(r.spy_pct)}">${escHtml(fmtSignedPct(r.spy_pct, 1))}</td>
+                      <td class="${pctCls(r.excess_pct)}">${escHtml(fmtSignedPct(r.excess_pct, 1))}</td>
+                      <td>${escHtml(fmtPct(r.port_dd_pct, 1))}</td>
+                      <td style="color:var(--ink-muted);">${escHtml(fmtPct(r.spy_dd_pct, 1))}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`);
+      }
+      if (parts.length) {
+        caWrap.innerHTML = parts.join("");
+        caWrap.classList.remove("hidden");
+      } else {
+        caWrap.innerHTML = "";
+        caWrap.classList.add("hidden");
+      }
 
       const coh = pf.cohort_returns_pct || {};
       const st = pf.stress_tests || {};
       document.getElementById("stressTestPanel").innerHTML = `
         <div style="font-size:12px;color:var(--ink-muted);" class="mono">
-          週一至五相位：${Object.entries(coh).map(([d, v]) => `${d} ${v >= 0 ? '+' : ''}${fmt(v, 1)}%`).join(" · ")}
+          週一至五相位：${Object.entries(coh).map(([d, v]) => `${escHtml(d)} ${v >= 0 ? '+' : ''}${fmt(v, 1)}%`).join(" · ")}
         </div>
         <div style="font-size:12px;" class="mono">
           盈虧歸因：利息 <b>$${fmt(pf.avg_cash_interest_usd ?? 0, 0)}</b> · Bull <b>$${fmt(pf.avg_bull_pnl_usd ?? 0, 0)}</b> · Bear <b>$${fmt(pf.avg_bear_pnl_usd ?? 0, 0)}</b>
@@ -903,52 +1055,99 @@
             ["純收市價", st.close_only_004],
           ].map(([lbl, o]) => `
             <div class="stat-mini mono">
-              <div style="color:var(--ink-muted);">${lbl}</div>
+              <div style="color:var(--ink-muted);">${escHtml(lbl)}</div>
               <div style="font-weight:800;margin-top:2px;">${o ? `${o.return_pct >= 0 ? '+' : ''}${fmt(o.return_pct, 1)}%` : '—'}</div>
             </div>`).join("")}
         </div>`;
 
       const cats = (CATALYSTS || []).filter(c => c.symbol !== "MACRO/SPY").slice(0, 6);
       document.getElementById("catSimpleWrap").innerHTML = cats.length
-        ? cats.map(c => `<div style="padding:9px 11px;border-radius:12px;background:var(--surface-soft);"><b class="mono">${c.symbol}</b> · ${c.earnings_date ? '財報 ' + c.earnings_date : (c.dividend_amount || '')} — <span style="color:var(--ink-muted);">${c.summary || ''}</span></div>`).join("")
+        ? cats.map(c => `<div style="padding:9px 11px;border-radius:12px;background:var(--surface-soft);"><b class="mono">${escHtml(c.symbol)}</b> · ${escHtml(c.earnings_date ? '財報 ' + c.earnings_date : (c.dividend_amount || ''))} — <span style="color:var(--ink-muted);">${escHtml(c.summary || '')}</span></div>`).join("")
         : `<div style="color:var(--ink-muted);">暫無迫近特別事件。</div>`;
     }
 
-    // Smooth Colorful 2Y Equity Chart
+    // Smooth Colorful Multi-Year Equity Chart (handles 50..300+ points cleanly on desktop & mobile)
     const canvas = document.getElementById("eqCanvas");
     const ctx = canvas.getContext("2d");
+    let eqPadRight = 64;
     function drawEqChart() {
       const cv = (PORT_BT && PORT_BT.curve) || [];
       if (!cv.length) return;
       const wrap = document.getElementById("chartWrap");
       const rect = wrap.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 20) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const W = rect.width, H = rect.height;
-      const pad = { top: 16, right: 56, bottom: 26, left: 10 };
-      const pW = W - pad.left - pad.right, pH = H - pad.top - pad.bottom;
-      ctx.clearRect(0, 0, W, H);
-      const vals = [...cv.map(x => x.p), ...cv.map(x => x.spy)];
+      const vals = [...cv.map(x => Number(x.p)), ...cv.map(x => Number(x.spy))].filter(Number.isFinite);
+      if (!vals.length) return;
       const minV = Math.min(...vals) * 0.97, maxV = Math.max(...vals) * 1.02;
+      ctx.font = "11px ui-monospace, monospace";
+      const fmtDollar = (v) => {
+        const av = Math.abs(v);
+        if (av >= 100000) return "$" + (v / 1000).toFixed(0) + "k";
+        return "$" + Math.round(v).toLocaleString("en-US");
+      };
+      eqPadRight = Math.max(60, Math.min(82, Math.ceil(ctx.measureText(fmtDollar(maxV)).width) + 12));
+      const pad = { top: 16, right: eqPadRight, bottom: 26, left: 10 };
+      const pW = Math.max(40, W - pad.left - pad.right), pH = Math.max(40, H - pad.top - pad.bottom);
+      ctx.clearRect(0, 0, W, H);
       const xFor = i => pad.left + (i / Math.max(1, cv.length - 1)) * pW;
       const yFor = v => pad.top + ((maxV - v) / Math.max(1, maxV - minV)) * pH;
       const dark = document.body.classList.contains("theme-dark");
 
-      ctx.font = "11px ui-monospace, monospace";
       for (let g = 0; g <= 3; g++) {
         const val = minV + (g / 3) * (maxV - minV), y = yFor(val);
         ctx.strokeStyle = dark ? "rgba(196,181,253,0.18)" : "rgba(124,58,237,0.12)";
+        ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W - pad.right, y); ctx.stroke();
         ctx.fillStyle = dark ? "#c4b5fd" : "#5b587a";
-        ctx.fillText("$" + Math.round(val), W - pad.right + 6, y + 4);
+        ctx.fillText(fmtDollar(val), W - pad.right + 6, y + 4);
       }
+
+      // Compute clean non-overlapping X-axis ticks (calendar years for >=3Y, YY-MM for shorter runs)
+      const firstYr = parseInt(String(cv[0].d || "").slice(0, 4), 10);
+      const lastYr = parseInt(String(cv[cv.length - 1].d || "").slice(0, 4), 10);
+      const spanYrs = (Number.isFinite(firstYr) && Number.isFinite(lastYr)) ? (lastYr - firstYr) : 0;
+      const maxLabels = Math.max(3, Math.floor(pW / 58));
+      const xTicks = [];
+      if (spanYrs >= 3) {
+        const seen = new Set();
+        const yrMarks = [];
+        cv.forEach((pt, i) => {
+          const yStr = String(pt.d || "").slice(0, 4);
+          if (yStr && !seen.has(yStr)) { seen.add(yStr); yrMarks.push({ i, lbl: yStr }); }
+        });
+        const step = Math.max(1, Math.ceil(yrMarks.length / maxLabels));
+        yrMarks.forEach((m, idx) => {
+          if (idx % step === 0 || idx === yrMarks.length - 1) xTicks.push(m);
+        });
+      } else {
+        const cnt = Math.min(maxLabels, 5, cv.length);
+        for (let k = 0; k < cnt; k++) {
+          const idx = cnt === 1 ? 0 : Math.round((k / (cnt - 1)) * (cv.length - 1));
+          xTicks.push({ i: idx, lbl: String(cv[idx].d || "").slice(2, 7) });
+        }
+      }
+
+      let lastDrawnX = -999;
+      ctx.fillStyle = dark ? "#c4b5fd" : "#5b587a";
+      xTicks.forEach((tk) => {
+        const x = xFor(tk.i);
+        const tw = ctx.measureText(tk.lbl).width;
+        const drawX = Math.max(pad.left, Math.min(W - pad.right - tw, x - tw / 2));
+        if (drawX - lastDrawnX < 18) return;
+        lastDrawnX = drawX + tw;
+        ctx.strokeStyle = dark ? "rgba(196,181,253,0.10)" : "rgba(124,58,237,0.07)";
+        ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, H - pad.bottom); ctx.stroke();
+        ctx.fillText(tk.lbl, drawX, H - 8);
+      });
 
       // SPY line
       ctx.save();
-      ctx.strokeStyle = "#06b6d4"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.beginPath();
+      ctx.strokeStyle = "#06b6d4"; ctx.lineWidth = 1.8; ctx.lineJoin = "round"; ctx.setLineDash([4, 3]); ctx.beginPath();
       cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.spy); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
       ctx.stroke(); ctx.restore();
 
@@ -968,26 +1167,24 @@
       const lnGrad = ctx.createLinearGradient(pad.left, 0, W - pad.right, 0);
       lnGrad.addColorStop(0, "#7c3aed"); lnGrad.addColorStop(1, "#ec4899");
       ctx.beginPath();
-      ctx.strokeStyle = lnGrad; ctx.lineWidth = 3;
+      ctx.strokeStyle = lnGrad; ctx.lineWidth = cv.length > 140 ? 2.4 : 3; ctx.lineJoin = "round";
       cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.p); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
       ctx.stroke();
-
-      // X dates
-      ctx.fillStyle = dark ? "#c4b5fd" : "#5b587a";
-      ctx.fillText(cv[0].d.slice(2, 7), pad.left, H - 8);
-      ctx.fillText(cv[cv.length - 1].d.slice(2, 7), W - pad.right - 36, H - 8);
     }
-    canvas.addEventListener("mousemove", (ev) => {
+    function showEqTip(clientX) {
       const cv = (PORT_BT && PORT_BT.curve) || [];
       if (!cv.length) return;
       const rect = canvas.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - 10) / Math.max(1, rect.width - 66)));
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left - 10) / Math.max(1, rect.width - 10 - eqPadRight)));
       const pt = cv[Math.round(frac * (cv.length - 1))];
       const tip = document.getElementById("chartTip");
       tip.classList.remove("hidden");
-      tip.innerHTML = `<b>${pt.d}</b><br/>槓鈴 $${fmt(pt.p, 0)} · SPY $${fmt(pt.spy, 0)}`;
-    });
+      tip.innerHTML = `<b>${escHtml(pt.d)}</b><br/>槓鈴 $${fmt(pt.p, 0)} · SPY $${fmt(pt.spy, 0)}`;
+    }
+    canvas.addEventListener("mousemove", (ev) => showEqTip(ev.clientX));
+    canvas.addEventListener("touchmove", (ev) => { if (ev.touches && ev.touches[0]) showEqTip(ev.touches[0].clientX); }, { passive: true });
     canvas.addEventListener("mouseleave", () => document.getElementById("chartTip").classList.add("hidden"));
+    canvas.addEventListener("touchend", () => document.getElementById("chartTip").classList.add("hidden"));
     new ResizeObserver(drawEqChart).observe(document.getElementById("chartWrap"));
 
     // ==================== INTEGRATED TECHNICAL CHART ENGINE (Unlimited Live + D/W/M + Offline) ====================
@@ -1039,9 +1236,6 @@
       if (!s) return;
       const next = [s, ...loadRecents().filter(x => x !== s)].slice(0, 6);
       try { localStorage.setItem(TC_RECENTS_KEY, JSON.stringify(next)); } catch (e) {}
-    }
-    function escHtml(v) {
-      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
     function tcSma(arr, p) {
       const out = new Array(arr.length).fill(null);

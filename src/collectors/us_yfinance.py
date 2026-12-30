@@ -5,11 +5,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.utils.resilience import get_logger, retry_call
 
 LOG = get_logger("collectors.yfinance")
+
+
+def _is_yield_or_index_ticker(ticker: str | None) -> bool:
+    """Returns True for Yahoo index/yield tickers (e.g. ^IRX, ^TNX, ^VIX) where 0 volume or <=0 yields are valid."""
+    return bool(ticker and str(ticker).strip().startswith("^"))
 
 
 def _safe_float(val: Any) -> float | None:
@@ -35,7 +41,7 @@ def _epoch_to_date(val: Any) -> str | None:
         return None
 
 
-def _normalize_ohlcv_df(raw: pd.DataFrame) -> pd.DataFrame:
+def _normalize_ohlcv_df(raw: pd.DataFrame, *, allow_nonpositive_close: bool = False) -> pd.DataFrame:
     if raw is None or raw.empty:
         return pd.DataFrame(columns=["trade_date", "open", "high", "low", "close", "volume", "turnover"])
     if isinstance(raw.columns, pd.MultiIndex):
@@ -55,8 +61,19 @@ def _normalize_ohlcv_df(raw: pd.DataFrame) -> pd.DataFrame:
     cols = ["trade_date", "open", "high", "low", "close", "volume"]
     if not all(c in df.columns for c in cols):
         return pd.DataFrame(columns=cols + ["turnover"])
-    df = df[cols].dropna(subset=["close"]).copy()
-    df["turnover"] = df["close"].astype(float) * df["volume"].fillna(0).astype(float)
+    df = df[cols].copy()
+    for col in ("open", "high", "low", "close", "volume"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    valid_close = np.isfinite(df["close"].to_numpy(dtype=float))
+    if not allow_nonpositive_close:
+        valid_close = valid_close & (df["close"].to_numpy(dtype=float) > 0.0)
+    df = df.loc[valid_close].copy()
+    if df.empty:
+        return pd.DataFrame(columns=cols + ["turnover"])
+    for col in ("open", "high", "low"):
+        df[col] = df[col].fillna(df["close"])
+    df["volume"] = df["volume"].fillna(0.0).clip(lower=0.0)
+    df["turnover"] = df["close"].clip(lower=0.0) * df["volume"]
     return df
 
 
@@ -65,11 +82,11 @@ class YFinanceCollector:
 
     def __init__(
         self,
-        history_days: int = 1100,
+        history_days: int = 4050,
         auto_adjust: bool = True,
         max_workers: int = 6,
         max_retries: int = 3,
-        request_timeout: int = 20,
+        request_timeout: int = 30,
     ) -> None:
         self.history_days = history_days
         self.auto_adjust = auto_adjust
@@ -101,7 +118,7 @@ class YFinanceCollector:
                 threads=False,
                 timeout=self.request_timeout,
             )
-            df = _normalize_ohlcv_df(raw)
+            df = _normalize_ohlcv_df(raw, allow_nonpositive_close=_is_yield_or_index_ticker(ticker))
             if df.empty:
                 raise RuntimeError(f"Empty OHLCV response from yfinance for {ticker}")
             return df
@@ -155,7 +172,7 @@ class YFinanceCollector:
                 top_levels = set(raw.columns.get_level_values(0))
                 for tk in tickers:
                     if tk in top_levels:
-                        df = _normalize_ohlcv_df(raw[tk])
+                        df = _normalize_ohlcv_df(raw[tk], allow_nonpositive_close=_is_yield_or_index_ticker(tk))
                         if not df.empty:
                             result[tk] = df
         except Exception as exc:

@@ -74,7 +74,7 @@ def collect_market_data(
         csv_dir=resolve_path(settings, "csv_dir"),
     )
     dc_cfg = settings["data_collection"]
-    history_days = int(dc_cfg.get("history_days", 1100))
+    history_days = int(dc_cfg.get("history_days", 4050))
     yf_cfg = dc_cfg.get("yfinance", {})
     futu_cfg = dc_cfg.get("futu_openapi", {})
 
@@ -89,15 +89,15 @@ def collect_market_data(
 
     summary: dict[str, Any] = {"collected": [], "benchmarks": [], "errors": [], "orderbooks": []}
 
-    # 0) Macro & Market Regime Benchmarks (SPY, QQQ, ^VIX, ^TNX, 2800.HK)
+    # 0) Macro & Market Regime Benchmarks (SPY, QQQ, ^VIX, ^TNX, ^IRX)
     bench_items = dc_cfg.get(
         "macro_benchmarks",
         [
-            {"symbol": "SPY", "market": "BENCHMARK", "yfinance_ticker": "SPY"},
-            {"symbol": "QQQ", "market": "BENCHMARK", "yfinance_ticker": "QQQ"},
+            {"symbol": "SPY", "market": "US", "yfinance_ticker": "SPY"},
+            {"symbol": "QQQ", "market": "US", "yfinance_ticker": "QQQ"},
             {"symbol": "VIX", "market": "BENCHMARK", "yfinance_ticker": "^VIX"},
             {"symbol": "TNX", "market": "BENCHMARK", "yfinance_ticker": "^TNX"},
-            {"symbol": "2800.HK", "market": "BENCHMARK", "yfinance_ticker": "2800.HK"},
+            {"symbol": "IRX", "market": "BENCHMARK", "yfinance_ticker": "^IRX"},
         ],
     )
     if bench_items:
@@ -105,19 +105,20 @@ def collect_market_data(
         bench_map = yf_collector.fetch_ohlcv_batch(bench_tickers)
         for b in bench_items:
             bsym = b["symbol"]
+            bmarket = str(b.get("market", "BENCHMARK")).upper()
             btk = b.get("yfinance_ticker") or bsym
             bdf = bench_map.get(btk)
             if bdf is None or bdf.empty:
                 try:
                     bdf = yf_collector.fetch_ohlcv(btk)
                 except Exception as exc:
-                    summary["errors"].append({"symbol": bsym, "market": "BENCHMARK", "error": str(exc)})
+                    summary["errors"].append({"symbol": bsym, "market": bmarket, "error": str(exc)})
                     continue
             try:
-                bbars = storage.upsert_ohlcv(bsym, "BENCHMARK", bdf, source="yfinance_benchmark")
+                bbars = storage.upsert_ohlcv(bsym, bmarket, bdf, source="yfinance_benchmark")
                 summary["benchmarks"].append({"symbol": bsym, "ticker": btk, "bars": bbars})
             except Exception as exc:
-                summary["errors"].append({"symbol": bsym, "market": "BENCHMARK", "error": str(exc)})
+                summary["errors"].append({"symbol": bsym, "market": bmarket, "error": str(exc)})
 
     # 1) US stocks via fast batch yfinance
     _collect_via_yfinance_batch(us_items, yf_collector, storage, "yfinance", summary)
