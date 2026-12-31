@@ -341,10 +341,11 @@ def verify_pipeline_e2e_v52() -> None:
         # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings + integrated charts
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
-        assert "v5.4" in html_txt
+        assert "v5.5" in html_txt
         assert "220 筆雙向價差勝率" not in html_txt
         assert "$9,792" not in html_txt and "9,792" not in html_txt
         assert "tab-history" in html_txt
+        assert "structComparePanel" in html_txt
         assert "macroRateBanner" in html_txt
         assert "quantpulse_positions_" in html_txt
         assert "tab-chart" in html_txt
@@ -551,10 +552,11 @@ def verify_p0_market_calendar_and_tier1_unlock() -> None:
     )
     assert picked_pre == ("2027-01-22", 24), f"Expected pre-earnings 2027-01-22 (24d), got {picked_pre}"
 
-    # (d) Hybrid Tier-1 liquidity: passes $0.05 tick at 6.5%/8.5% spread, rejects wide 12% / $0.20 spread
+    # (d) Strict v5.5 Tier-1 liquidity: <=6.0% live NBBO only (rejects 6.5%/8.5%/12%/fallback!)
     opt_cfg = load_settings()["options"]
-    assert _passes_tier1_liquidity("live_nbbo", 6.5, 0.05, opt_cfg) is True
-    assert _passes_tier1_liquidity("live_nbbo", 8.5, 0.05, opt_cfg) is True
+    assert _passes_tier1_liquidity("live_nbbo", 5.8, 0.10, opt_cfg) is True
+    assert _passes_tier1_liquidity("live_nbbo", 6.5, 0.05, opt_cfg) is False
+    assert _passes_tier1_liquidity("live_nbbo", 8.5, 0.05, opt_cfg) is False
     assert _passes_tier1_liquidity("live_nbbo", 12.0, 0.05, opt_cfg) is False
     assert _passes_tier1_liquidity("live_nbbo", 8.5, 0.20, opt_cfg) is False
     assert _passes_tier1_liquidity("last_fallback", 3.0, 0.05, opt_cfg) is False
@@ -643,6 +645,98 @@ def verify_v54_hd_sl_fomc_history() -> None:
     print("[PASS] v5.4 FOMC rate-shock radar, structural stock SL & History tracker verified.")
 
 
+def verify_v55_tightening_and_rate_guard() -> None:
+    base_opt_cfg = load_settings()["options"]
+    assert float(base_opt_cfg["tier1_max_spread_pct"]) == 6.0
+    assert float(base_opt_cfg["tier1_hard_spread_pct"]) == 6.0
+    assert float(base_opt_cfg["min_ev_tier1_usd"]) == 0.0
+
+    # 1) Basket rejects spread > 6.0%, EV < 0, and rate_shock_blocked!
+    with tempfile.TemporaryDirectory() as tmp:
+        tp = Path(tmp)
+        s = json.loads(json.dumps(load_settings()))
+        s["_project_root"] = str(tp)
+        s["paths"]["db_path"] = str(tp / "data" / "quant_data.db")
+        s["paths"]["csv_dir"] = str(tp / "data" / "csv")
+        st = QuantStorage(s["paths"]["db_path"], s["paths"]["csv_dir"])
+        spy = _make_series(260, 500.0, 0.0005, 0.01, 50_000_000, seed=55)
+        st.upsert_ohlcv("SPY", "US", spy, source="test")
+        opt_dir = tp / "data" / "options"
+        opt_dir.mkdir(parents=True, exist_ok=True)
+        base_rec = {
+            "name": "Test", "sector": "Financials", "tier": "TIER_1", "dir_aligned": True,
+            "quote_source": "live_nbbo", "earnings_before_exp": False,
+            "primary_capital_1c": 195.0, "primary_rr_ratio": 1.45,
+            "primary_payoff_type": "DEBIT_BULL", "rec_strategy": "Bull Call Debit Spread",
+            "primary_legs": "BUY $100C / SELL $105C", "expiry": "2027-02-19", "dte": 49,
+            "roll_exit_date": "2027-02-05", "spot": 100.0, "primary_long_strike": 100.0,
+            "primary_short_strike": 105.0, "primary_opt_type": "CALL", "primary_debit_sh": 1.94,
+            "primary_gtc_tp_sh": 3.20, "primary_gtc_sl_sh": 1.16, "primary_sl_1c": 80.0,
+            "primary_credit_1c": 305.0, "primary_emp_touch_pop": 55.0, "alpha_percentile": 85.0,
+            "primary_rn_ev_1c": -2.0, "primary_cond_emp_ev_1c": 8.0, "primary_emp_ev_1c": 6.0,
+            "primary_ev_1c": 3.0, "primary_spread_pct": 4.5, "primary_max_leg_spread_sh": 0.05,
+            "rate_shock_blocked": False,
+        }
+        (opt_dir / "options_income_2026-12-31.json").write_text(
+            json.dumps({
+                "results": [
+                    {**base_rec, "symbol": "GOOD1"},
+                    {**base_rec, "symbol": "WIDE1", "primary_spread_pct": 8.7},
+                    {**base_rec, "symbol": "NEGEV", "primary_ev_1c": -2.7},
+                    {**base_rec, "symbol": "RBLK1", "rate_shock_blocked": True},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        port = build_live_barbell_portfolio(st, s, "2026-12-31")
+        got = [a["symbol"] for a in port["allocations"]]
+        assert got == ["GOOD1"], f"v5.5 basket leaked invalid TIER_1 picks: {got}"
+
+    # 2) Scanner blocks HD Bull Call during RATE_SHOCK_UP (demotes to TIER_3 with rate_shock_blocked=True)
+    class _MockCh:
+        def __init__(self, calls, puts):
+            self.calls = calls
+            self.puts = puts
+
+    class _MockHD:
+        options = ("2027-02-19",)
+        fast_info = {"lastPrice": 330.0}
+
+        def option_chain(self, _e):
+            g1 = bs_greeks(330.0, 330.0, 50.0 / 365.0, 0.24, r=0.042, q=0.024, opt_type="call")["theo"]
+            g2 = bs_greeks(330.0, 335.0, 50.0 / 365.0, 0.24, r=0.042, q=0.024, opt_type="call")["theo"]
+            # Make debit slightly cheaper (~$2.10) to cleanly satisfy R:R >= 1.20x & live NBBO <= 6.0%
+            p1 = round(g1, 2)
+            p2 = round(g1 - 2.10, 2)
+            calls = pd.DataFrame([
+                {"strike": 330.0, "bid": round(p1 - 0.10, 2), "ask": round(p1 + 0.10, 2), "lastPrice": p1, "openInterest": 5000, "volume": 500, "impliedVolatility": 0.24},
+                {"strike": 335.0, "bid": round(p2 - 0.10, 2), "ask": round(p2 + 0.10, 2), "lastPrice": p2, "openInterest": 5000, "volume": 500, "impliedVolatility": 0.24},
+            ])
+            # Ensure strike 335 sits within 72%-138% BS theo check (print exact g2 fallback via wider 337.5 or shift 335 price)
+            if abs((p1 - p2) - (g1 - g2)) / max(0.1, g1 - g2) > 0.20:
+                p2 = round(g2, 2)
+                calls = pd.DataFrame([
+                    {"strike": 330.0, "bid": round(p1 - 0.08, 2), "ask": round(p1 + 0.08, 2), "lastPrice": p1, "openInterest": 5000, "volume": 500, "impliedVolatility": 0.24},
+                    {"strike": 335.0, "bid": round(p2 - 0.08, 2), "ask": round(p2 + 0.08, 2), "lastPrice": p2, "openInterest": 5000, "volume": 500, "impliedVolatility": 0.24},
+                ])
+            return _MockCh(calls, pd.DataFrame(columns=calls.columns))
+
+    vs = compute_vol_and_empirical_dist(_make_series(500, 310.0, 0.0005, 0.012, 5_000_000, seed=123, end_date="2026-12-31"))
+    sc_hd = {
+        "name": "Home Depot", "sector": "Consumer Discretionary", "is_etf": False, "close": 330.0, "ma50": 325.0,
+        "pct_above_ma50": 1.5, "bull_passed": True, "bear_passed": False, "inst_action": "BULL_ALPHA",
+        "alpha_percentile": 82.0, "mf_score": 0.7, "rsi14": 54.0, "passed": True,
+    }
+    with patch("yfinance.Ticker", return_value=_MockHD()):
+        res_hd = scan_symbol_options(
+            "HD", sc_hd, {}, {"dividend_yield": 2.4}, vs,
+            pd.Timestamp("2026-12-31").to_pydatetime(), "NEUTRAL_CHOP",
+            base_opt_cfg, rate_regime="RATE_SHOCK_UP",
+        )
+    assert res_hd["status"] == "ok" and res_hd["rate_shock_blocked"] is True and res_hd["tier"] == "TIER_3", res_hd
+    print("[PASS] v5.5 strict <=6.0% spread, EV>=0 & RATE_SHOCK_UP HD Bull guard verified.")
+
+
 if __name__ == "__main__":
     verify_resilience_utilities()
     verify_workflow_syntax()
@@ -653,4 +747,5 @@ if __name__ == "__main__":
     verify_10y_upgrade_guards()
     verify_p0_market_calendar_and_tier1_unlock()
     verify_v54_hd_sl_fomc_history()
-    print("ALL V5.4 VERIFICATION CHECKS PASSED.")
+    verify_v55_tightening_and_rate_guard()
+    print("ALL V5.5 VERIFICATION CHECKS PASSED.")

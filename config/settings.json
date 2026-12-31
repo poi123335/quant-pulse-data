@@ -1,5 +1,5 @@
 {
-  "project_name": "Institutional US Barbell Convexity Desk v5.4",
+  "project_name": "Institutional US Barbell Convexity Desk v5.5",
   "timezone": "Asia/Hong_Kong",
   "paths": {
     "db_path": "data/quant_data.db",
@@ -70,6 +70,8 @@
     "cash_floor_pct": 75.0,
     "active_options_budget_pct": 25.0,
     "max_concurrent_spreads": 6,
+    "max_neutral_bear_spreads": 2,
+    "block_rate_sensitive_bull_on_shock": true,
     "max_debit_per_spread_usd": 240.0,
     "min_debit_per_spread_usd": 45.0,
     "max_sector_spreads": 2,
@@ -81,7 +83,7 @@
     "roll_exit_dte": 14
   },
   "backtest": {
-    "strategy_version": "v5.2_barbell_multiphase_debit",
+    "strategy_version": "v5.5_barbell_multiphase_debit",
     "lookback_trading_days": 2520,
     "initial_capital": 8000.0,
     "commission_rate": 0.001,
@@ -98,8 +100,9 @@
     "max_holding_days": 180
   },
   "options": {
-    "model_version": "v5.2_double_barrier_debit_only",
+    "model_version": "v5.5_double_barrier_debit_only",
     "positive_skew_debit_only": true,
+    "block_rate_sensitive_bull_on_shock": true,
     "scan_all_us_watchlist": true,
     "empirical_ev_window_days": 756,
     "ideal_dte": 38,
@@ -115,16 +118,16 @@
     "gtc_sl_loss_mult": 0.40,
     "use_intraday_option_sl": false,
     "max_leg_spread_pct": 10.0,
-    "tier1_max_spread_pct": 7.0,
+    "tier1_max_spread_pct": 6.0,
     "tier1_max_leg_spread_sh": 0.10,
-    "tier1_hard_spread_pct": 10.0,
+    "tier1_hard_spread_pct": 6.0,
     "tier2_max_spread_pct": 8.0,
     "min_leg_open_interest": 100,
     "slippage_spread_fraction": 0.25,
     "commission_per_leg_usd": 0.65,
     "tier1_max_rn_friction_usd": 12.0,
     "tier1_max_rn_friction_pct": 0.08,
-    "min_ev_tier1_usd": -2.0,
+    "min_ev_tier1_usd": 0.0,
     "min_win_rate_pct": 42.0
   }
 }

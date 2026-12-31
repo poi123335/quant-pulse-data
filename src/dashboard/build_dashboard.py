@@ -375,7 +375,7 @@ __EXTRA_HEAD__
     <header style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span style="font-size:20px;font-weight:900;background:linear-gradient(135deg,#7c3aed,#ec4899,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">QuantPulse</span>
-        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.4</span>
+        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.5</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="themeToggleBtn" class="pill-btn" title="切換亮彩／夜霓主題">☀️ 亮彩模式</button>
@@ -614,7 +614,13 @@ __EXTRA_HEAD__
       <!-- Crisis Stress & Annual Returns Tables -->
       <div id="crisisAnnualWrap" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
 
-      <!-- Advanced Details Collapsed by Default (Honest v5.2 Transparency!) -->
+      <!-- Structure Comparison Collapsed by Default (v5.5 Spread vs Single-Leg vs Stock!) -->
+      <details class="glass-card" style="padding:14px 16px;">
+        <summary>⚖️ 一定要做期權組合？價差 vs 單腿 Call vs 正股碎股（10年實測）</summary>
+        <div id="structComparePanel" style="margin-top:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
+      </details>
+
+      <!-- Advanced Details Collapsed by Default (Honest v5.5 Transparency!) -->
       <details class="glass-card" style="padding:14px 16px;">
         <summary>🔬 進階量化壓力測試 &amp; 5 相位明細（想睇先點開）</summary>
         <div id="stressTestPanel" style="margin-top:12px;display:flex;flex-direction:column;gap:10px;"></div>
@@ -820,7 +826,7 @@ __DATA_INIT_BLOCK__
       if (u === "RISK_ON") { b.className = "badge badge-bull"; b.textContent = "☀️ 多頭順風"; }
       else if (u === "RISK_OFF") { b.className = "badge badge-bear"; b.textContent = "☂️ 高波防禦"; }
       else { b.className = "badge badge-warn"; b.textContent = "🌤 震盪均衡"; }
-      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.4'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
+      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.5'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
       document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)} · 10Y ${fmt(reg.tnx_yield ?? 0, 2)}%`;
       const cashPct = fmt((TARGET_PORT && TARGET_PORT.cash_reserve_pct) ?? 100, 1);
       const speech = allocs.length
@@ -907,7 +913,7 @@ __DATA_INIT_BLOCK__
                 <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
                 <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
                 <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
-                <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.4')}</span>
+                <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.5')}</span>
                 ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
               </div>
               <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
@@ -983,6 +989,8 @@ __DATA_INIT_BLOCK__
                   <b class="mono" style="font-size:16px;">${escHtml(o.symbol)}</b>
                   <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(o.spot)}</span>
                   ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率</span>` : ''}
+                  ${o.rate_shock_blocked ? `<span class="badge badge-bear">🛑 債息擋截</span>` : ''}
+                  ${o.spot_stock_alt ? `<span class="badge badge-soft">💡 可改買正股碎股</span>` : ''}
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(o.primary_legs)}</div>
               </div>
@@ -1128,6 +1136,29 @@ __DATA_INIT_BLOCK__
       } else {
         caWrap.innerHTML = "";
         caWrap.classList.add("hidden");
+      }
+
+      const sc = pf.structure_comparison || {};
+      const scRows = [sc.barbell_spread, sc.stock_swing_75, sc.stock_swing_50, sc.single_leg_call].filter(Boolean);
+      const scEl = document.getElementById("structComparePanel");
+      if (scEl) {
+        scEl.innerHTML = scRows.length
+          ? `<div class="bt-table-wrap"><table class="bt-table mono">
+              <thead><tr><th>結構方案</th><th>10年總回報</th><th>年化 CAGR</th><th>最大回撤</th><th>Sharpe</th></tr></thead>
+              <tbody>
+                ${scRows.map(r => `<tr>
+                  <td style="font-weight:700;">${escHtml(r.label_zh)}</td>
+                  <td class="${pctCls(r.total_return_pct)}">${escHtml(fmtSignedPct(r.total_return_pct, 1))}</td>
+                  <td>${escHtml(fmtSignedPct(r.cagr_pct, 1))}</td>
+                  <td>${escHtml(fmtPct(r.max_dd_pct, 1))}</td>
+                  <td style="font-weight:800;">${escHtml(fmt(r.sharpe, 2))}</td>
+                </tr>`).join("")}
+              </tbody>
+            </table></div>
+            <div style="color:var(--ink-muted);line-height:1.5;">
+              💡 結論：<b>單腿裸買 Call</b> 遇 VRP 及 Theta 侵蝕（大熊市回撤極深），絕不建議 $8,000 小帳戶重倉；<b>2腿槓鈴價差</b> 適合細注 ($200) 搏高槓桿 ROC 兼保留熊市對沖；如方向常中、又唔想受期權價差/Theta 折磨，<b>50%–75% 正股碎股＋美債現金</b> 反而有最高 Sharpe 及最細回撤！
+            </div>`
+          : `<div style="color:var(--ink-muted);">暫無結構比較數據。</div>`;
       }
 
       const coh = pf.cohort_returns_pct || {};
@@ -2366,7 +2397,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "run_date": date_str,
         "app_version": APP_VERSION,
         "git_commit": short_commit,
-        "model_version": "v5.4_barbell_asymmetric_debit",
+        "model_version": "v5.5_barbell_asymmetric_debit",
         "bull_count": sum(1 for r in rows if r.get("act") == "BULL_ALPHA"),
         "bear_count": sum(1 for r in rows if r.get("act") == "BEAR_SHORT"),
         "macro_regime": macro_regime,

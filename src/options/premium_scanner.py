@@ -35,7 +35,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config_loader import load_settings, load_watchlist, resolve_path
-from src.regime.macro_regime import evaluate_live_macro_regime, yang_zhang_vol_series
+from src.regime.macro_regime import (
+    RATE_SENSITIVE_SECTORS,
+    RATE_SENSITIVE_SYMBOLS,
+    evaluate_live_macro_regime,
+    yang_zhang_vol_series,
+)
 from src.storage.db import QuantStorage
 from src.utils.resilience import atomic_write_csv, atomic_write_json, get_logger, retry_call, safe_read_csv, safe_read_json
 
@@ -470,10 +475,10 @@ def _passes_tier1_liquidity(
     max_leg_spread_sh: float,
     opt_cfg: dict[str, Any],
 ) -> bool:
-    """Hybrid Tier-1 NBBO liquidity gate: <=7.0% spread OR ($0.10/sh max leg spread with <=10.0% ceiling)."""
-    t1_max_sp = float(opt_cfg.get("tier1_max_spread_pct", 7.0))
+    """Strict v5.5 Tier-1 NBBO liquidity gate (default <=6.0% spread ceiling, live NBBO only)."""
+    t1_max_sp = float(opt_cfg.get("tier1_max_spread_pct", 6.0))
     t1_max_leg_sh = float(opt_cfg.get("tier1_max_leg_spread_sh", 0.10))
-    t1_hard_sp = float(opt_cfg.get("tier1_hard_spread_pct", 10.0))
+    t1_hard_sp = float(opt_cfg.get("tier1_hard_spread_pct", 6.0))
     return quote_source == "live_nbbo" and (
         avg_spread_pct <= t1_max_sp
         or (max_leg_spread_sh <= t1_max_leg_sh and avg_spread_pct <= t1_hard_sp)
@@ -841,6 +846,7 @@ def scan_symbol_options(
     us_regime: str,
     opt_cfg: dict[str, Any],
     r_free: float = 0.042,
+    rate_regime: str = "RATE_STABLE",
 ) -> dict[str, Any]:
     import yfinance as yf  # type: ignore
 
@@ -1005,14 +1011,25 @@ def scan_symbol_options(
         f"3年順勢路徑：勝率 {chosen['cond_emp_touch_pop']}% / 條件EV ${chosen['cond_emp_ev_1c']:+.0f}（無條件 {chosen['emp_touch_pop']}% / ${chosen['emp_ev_1c']:+.0f}，漂移中性摩擦 ${chosen['rn_ev_1c']:+.0f}）；至 {chosen['roll_exit_date']} 換月。"
     )
 
-    # Strict v5.3 Small-Account Tiering: hybrid live NBBO liquidity + RN fairness cap + trend-conditioned 3Y edge + zero earnings gamble!
+    # Strict v5.5 Small-Account Tiering: <=6.0% live NBBO + EV>=0 + RN fairness + rate-shock protection + zero earnings gamble!
     imminent_earn_before_roll = (days_to_earn is not None) and (0 <= days_to_earn <= max(14, dte - 14))
     t1_liq_ok = _passes_tier1_liquidity(
         chosen["quote_source"], chosen["avg_spread_pct"], chosen["max_leg_spread_sh"], opt_cfg
     )
     rn_floor = -max(t1_max_rn_usd, t1_max_rn_pct * chosen["max_risk_1c"])
     rn_fair_ok = chosen["rn_ev_1c"] >= rn_floor
+    min_ev_t1 = float(opt_cfg.get("min_ev_tier1_usd", 0.0))
+    ev_t1_ok = chosen["managed_ev_1c"] >= min_ev_t1
     cond_edge_ok = (chosen["cond_emp_ev_1c"] > 0.0) and (chosen["cond_emp_touch_pop"] >= min_wr)
+    is_rate_sens = (symbol.upper() in RATE_SENSITIVE_SYMBOLS) or (str(screen_row.get("sector", "")) in RATE_SENSITIVE_SECTORS)
+    block_rate_sens = bool(opt_cfg.get("block_rate_sensitive_bull_on_shock", True))
+    rate_shock_blocked = bool(block_rate_sens and rate_regime == "RATE_SHOCK_UP" and (not choose_bear) and is_rate_sens)
+    spot_stock_alt = bool(bull_passed and (not rate_shock_blocked) and ((not t1_liq_ok) or chosen["max_risk_1c"] > tier1_cap))
+
+    if rate_shock_blocked:
+        rec_reason = "⚠️ 債息急升警戒：暫停開立利率敏感股 Bull Call 期權（避免重演 HD 急挫）。" + rec_reason
+    elif spot_stock_alt:
+        rec_reason = "💡 期權價差偏闊或成本偏高：如看好多頭方向，可考慮改用正股碎股（零 Theta・零價差磨損）。" + rec_reason
 
     if (
         dir_aligned
@@ -1020,13 +1037,16 @@ def scan_symbol_options(
         and chosen["max_risk_1c"] <= tier1_cap
         and chosen["reward_risk_ratio"] >= min_rr_req
         and rn_fair_ok
+        and ev_t1_ok
         and cond_edge_ok
+        and not rate_shock_blocked
         and not earnings_before_exp
         and not imminent_earn_before_roll
     ):
         tier = "TIER_1"
     elif (
-        imminent_earn_before_roll
+        rate_shock_blocked
+        or imminent_earn_before_roll
         or (not t1_liq_ok and chosen["avg_spread_pct"] > t2_max_sp)
         or chosen["cond_emp_ev_1c"] <= 0.0
         or chosen["cond_emp_touch_pop"] < min_wr
@@ -1097,6 +1117,9 @@ def scan_symbol_options(
         "primary_ev_1c": chosen["managed_ev_1c"],
         "primary_tp_1c": chosen["managed_tp_1c"],
         "primary_sl_1c": chosen["managed_sl_1c"],
+        "rate_sensitive": is_rate_sens,
+        "rate_shock_blocked": rate_shock_blocked,
+        "spot_stock_alt": spot_stock_alt,
         "bcs": bcs_data,
         "bps": bps_data,
     }
@@ -1121,6 +1144,7 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None,
     )
     regime = evaluate_live_macro_regime(storage)
     us_regime = regime["us_regime"]
+    rate_regime = str(regime.get("rate_regime", "RATE_STABLE"))
 
     us_wl = [w["symbol"] for w in load_watchlist(settings, markets=["US"])]
     target_symbols = us_wl if not symbols else list(dict.fromkeys(list(symbols) + us_wl))
@@ -1163,6 +1187,7 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None,
                     us_regime,
                     opt_cfg,
                     r_free,
+                    rate_regime,
                 )
             ] = sym
 
@@ -1187,8 +1212,9 @@ def run_options_scan(settings: dict[str, Any], symbols: list[str] | None = None,
 
     payload = {
         "run_date": date_str,
-        "model_version": str(opt_cfg.get("model_version", "v5.2_double_barrier_debit_only")),
+        "model_version": str(opt_cfg.get("model_version", "v5.5_double_barrier_debit_only")),
         "us_regime": us_regime,
+        "rate_regime": rate_regime,
         "count": len(results),
         "errors": errors,
         "results": results,
