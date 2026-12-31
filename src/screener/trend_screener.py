@@ -194,7 +194,8 @@ def compute_technical_and_dip_backtest(df: pd.DataFrame) -> dict[str, Any]:
     elif p50 > 16.0 or rsi_last > 74.0:
         struct_score -= 1.25
     elif -6.0 <= p50 < -2.0 and close_last > m200_last and 30.0 <= rsi_last <= 46.0:
-        struct_score += 0.45
+        # v5.4 fix: NEVER reward weak falling knives sitting below MA50 with RSI 30-46 (e.g. HD 2026-12)
+        struct_score -= 0.25
 
     tail_n = min(len(c) - 11, 520)
     dip_rets: list[float] = []
@@ -316,7 +317,9 @@ def run_screening(
     turnover_win = int(liq_cfg.get("avg_turnover_window_days", 20))
     min_tv_usd = float(liq_cfg.get("min_avg_daily_turnover_usd", 50_000_000))
     max_overext = float(cfg.get("max_overextension_above_ma50_pct", 10.0))
-    min_pullback = float(cfg.get("min_pullback_below_ma50_pct", -4.0))
+    min_pullback = float(cfg.get("min_pullback_below_ma50_pct", -1.5))
+    min_rs_bull = float(cfg.get("min_rs_rating_for_bull", 55.0))
+    min_ma200_buf_pct = float(cfg.get("min_buffer_above_ma200_pct", 2.0))
     max_bear_p50 = float(cfg.get("max_bear_distance_below_ma50_pct", -10.5))
     min_bear_p50 = float(cfg.get("min_bear_distance_below_ma50_pct", -0.8))
     max_rsi_long = float(cfg.get("max_rsi_for_new_long", 67.0))
@@ -458,14 +461,16 @@ def run_screening(
         if has_earn_embargo:
             fail_reasons.append(f"earnings_embargo ({dte_earn}d to {row['next_earnings_date']})")
 
-        # 1) Bull Call Spread Eligibility (healthy pullback/consolidation above MA200 — block extended spikes)
+        # 1) Bull Call Spread Eligibility (v5.4: block fake-bull laggards below MA50 / hugging MA200!)
         bull_reasons = list(fail_reasons)
         if row["pct_above_ma50"] > max_overext or row["pct_above_ma50"] < min_pullback:
             bull_reasons.append(f"outside_ma50_pullback_zone ({row['pct_above_ma50']:+.1f}%)")
         if row["rsi14"] > max_rsi_long or row["rsi14"] < min_rsi_long:
             bull_reasons.append(f"rsi_outside_bull_zone ({row['rsi14']:.1f})")
-        if row["close"] < row["ma200"] * 0.985:
-            bull_reasons.append(f"below_ma200 ({row['pct_above_ma200']:+.1f}%)")
+        if row["close"] < row["ma200"] * (1.0 + min_ma200_buf_pct / 100.0):
+            bull_reasons.append(f"insufficient_ma200_buffer ({row['pct_above_ma200']:+.1f}% < +{min_ma200_buf_pct:.1f}%)")
+        if float(row["rs_rating"]) < min_rs_bull:
+            bull_reasons.append(f"weak_relative_strength (RS {row['rs_rating']} < {min_rs_bull:.0f})")
         if row["alpha_percentile"] < bull_cut:
             bull_reasons.append(f"alpha_below_bull_cut (P{row['alpha_percentile']:.0f} < P{bull_cut:.0f})")
         bull_passed = len(bull_reasons) == 0

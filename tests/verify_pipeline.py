@@ -341,9 +341,11 @@ def verify_pipeline_e2e_v52() -> None:
         # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings + integrated charts
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
-        assert "v5.2" in html_txt
+        assert "v5.4" in html_txt
         assert "220 筆雙向價差勝率" not in html_txt
-        assert "9792" not in html_txt
+        assert "$9,792" not in html_txt and "9,792" not in html_txt
+        assert "tab-history" in html_txt
+        assert "macroRateBanner" in html_txt
         assert "quantpulse_positions_" in html_txt
         assert "tab-chart" in html_txt
         latest_json = json.loads((Path(settings["paths"]["reports_dir"]) / "dashboard_data_latest.json").read_text(encoding="utf-8"))
@@ -602,6 +604,45 @@ def verify_p0_market_calendar_and_tier1_unlock() -> None:
     )
 
 
+def verify_v54_hd_sl_fomc_history() -> None:
+    from src.regime.macro_regime import evaluate_rate_environment
+    from src.utils.history_tracker import compute_structural_stock_sl, update_recommendation_history
+
+    # 1) FOMC countdown & RATE_SHOCK_UP detection (+12bps 1d / +34bps 15d)
+    tnx_vals = [4.84] * 15 + [5.06, 5.18]
+    tnx_df = pd.DataFrame({"trade_date": pd.bdate_range(end="2026-12-31", periods=len(tnx_vals)).strftime("%Y-%m-%d"), "close": tnx_vals})
+    irx_df = pd.DataFrame({"trade_date": pd.bdate_range(end="2026-12-31", periods=5).strftime("%Y-%m-%d"), "close": [4.30] * 5})
+    rate = evaluate_rate_environment(tnx_df, irx_df, as_of_date="2026-12-31")
+    assert rate["rate_regime"] == "RATE_SHOCK_UP", rate
+    assert rate["next_fomc_date"] == "2027-01-27" and rate["days_to_fomc"] == 27, rate
+    assert rate["tnx_1d_chg_bps"] == 12.0, rate
+
+    # 2) Structural stock SL computation
+    assert compute_structural_stock_sl(330.36, 337.88, 324.0, 321.90, is_bull=True) == 324.0
+    assert compute_structural_stock_sl(31.75, 36.0, 40.0, 34.0, is_bull=False) == 34.0
+
+    # 3) Recommendation history persistence + mark-to-market SL_BROKEN
+    with tempfile.TemporaryDirectory() as tmp:
+        tp = Path(tmp)
+        opts = [{
+            "symbol": "HD", "name": "Home Depot", "sector": "Consumer Discretionary", "tier": "TIER_1",
+            "dir_aligned": True, "primary_payoff_type": "DEBIT_BULL", "rec_strategy": "Bull Call Debit Spread",
+            "primary_legs": "BUY $335C / SELL $340C (2027-01-15) @ $2.23dr", "expiry": "2027-01-15", "dte": 28,
+            "roll_exit_date": "2027-01-01", "primary_short_strike": 340.0, "primary_long_strike": 335.0,
+            "spot": 330.36, "primary_debit_sh": 2.23, "primary_capital_1c": 223.0, "primary_credit_1c": 277.0,
+            "primary_rr_ratio": 1.24, "primary_gtc_tp_sh": 3.68, "primary_gtc_sl_sh": 1.34,
+            "primary_ev_1c": 5.0, "primary_rn_ev_1c": 1.0, "primary_emp_ev_1c": 9.0, "primary_emp_touch_pop": 55.0,
+            "primary_spread_pct": 4.2, "quote_source": "live_nbbo",
+        }]
+        rows_entry = [{"s": "HD", "n": "Home Depot", "sec": "Consumer Discretionary", "c": 330.36, "m50": 337.88, "m200": 324.0, "sl": 321.90}]
+        update_recommendation_history(tp, "2026-12-18", opts, rows_entry, {"allocations": [{"symbol": "HD"}]}, rate, app_version="v5.4", git_commit="abc1234")
+        # Mark-to-market on 2026-12-31 with HD dropping to $318.32 (< $324.00 SL)
+        rows_later = [{"s": "HD", "n": "Home Depot", "sec": "Consumer Discretionary", "c": 318.32, "m50": 338.0, "m200": 324.0, "sl": 321.90}]
+        after = update_recommendation_history(tp, "2026-12-31", [], rows_later, {"allocations": []}, rate, app_version="v5.4", git_commit="abc1234")
+        assert len(after) == 1 and after[0]["status"] == "SL_BROKEN" and after[0]["git_commit"] == "abc1234" and after[0]["rate_sensitive"] is True, after
+    print("[PASS] v5.4 FOMC rate-shock radar, structural stock SL & History tracker verified.")
+
+
 if __name__ == "__main__":
     verify_resilience_utilities()
     verify_workflow_syntax()
@@ -611,4 +652,5 @@ if __name__ == "__main__":
     verify_charts_module_fixes()
     verify_10y_upgrade_guards()
     verify_p0_market_calendar_and_tier1_unlock()
-    print("ALL V5.2 VERIFICATION CHECKS PASSED.")
+    verify_v54_hd_sl_fomc_history()
+    print("ALL V5.4 VERIFICATION CHECKS PASSED.")

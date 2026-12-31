@@ -61,10 +61,42 @@ def build_auto_catalysts(settings: dict[str, Any], run_date: str | None = None) 
                     f"vix_{regime['vix']}",
                 ],
                 "summary": regime["playbook_zh"],
-                "sources": ["CBOE VIX", "NYSE/Nasdaq Benchmark Engine v5.2"],
+                "sources": ["CBOE VIX", "NYSE/Nasdaq Benchmark Engine v5.4"],
             },
         )
     )
+
+    # 1b) FOMC & Bond Yield Shock Radar Card
+    if regime.get("next_fomc_date") or regime.get("rate_regime"):
+        fomc_d = regime.get("next_fomc_date") or "TBD"
+        fomc_days = regime.get("days_to_fomc")
+        tnx_y = regime.get("tnx_yield", 0.0)
+        irx_y = regime.get("irx_yield", 0.0)
+        tnx_5d = regime.get("tnx_5d_chg_bps", 0.0)
+        tnx_1d = regime.get("tnx_1d_chg_bps", 0.0)
+        events.append(
+            (
+                1,
+                {
+                    "symbol": "MACRO/FOMC",
+                    "scan_date": date_str,
+                    "earnings_date": fomc_d if fomc_d != "TBD" else None,
+                    "ex_dividend_date": None,
+                    "dividend_amount": f"10Y {tnx_y}% (5日 {tnx_5d:+.0f}bps) · 短債息 {irx_y}%",
+                    "major_news": [
+                        f"利率狀態：{regime.get('rate_label_zh', '平穩')}（單日 {tnx_1d:+.0f}bps / 5日 {tnx_5d:+.0f}bps / 15日 {regime.get('tnx_15d_chg_bps', 0.0):+.0f}bps）",
+                        f"下次議息：{fomc_d}（{regime.get('next_fomc_label', 'FOMC')}，倒數 {fomc_days} 日）",
+                        regime.get("rate_summary_zh", ""),
+                    ],
+                    "risk_flags": [
+                        str(regime.get("rate_regime", "RATE_STABLE")).lower(),
+                        *(["fomc_window"] if regime.get("fomc_window") else []),
+                    ],
+                    "summary": regime.get("rate_summary_zh", ""),
+                    "sources": ["Federal Reserve FOMC Calendar", "Yahoo Finance ^TNX / ^IRX"],
+                },
+            )
+        )
 
     if not funda_df.empty:
         for _, f in funda_df.iterrows():

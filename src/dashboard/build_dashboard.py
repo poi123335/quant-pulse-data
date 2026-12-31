@@ -29,6 +29,13 @@ from src.charts.analytics import compute_channel_lines, compute_elliott_wave, co
 from src.config_loader import load_settings, resolve_path
 from src.regime.macro_regime import evaluate_live_macro_regime
 from src.storage.db import QuantStorage
+from src.utils.history_tracker import (
+    APP_VERSION,
+    compute_structural_stock_sl,
+    get_short_commit,
+    is_rate_sensitive,
+    update_recommendation_history,
+)
 from src.utils.resilience import atomic_write_text, get_logger, safe_read_csv, safe_read_json
 
 LOG = get_logger("dashboard.v5_colorful")
@@ -368,7 +375,7 @@ __EXTRA_HEAD__
     <header style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span style="font-size:20px;font-weight:900;background:linear-gradient(135deg,#7c3aed,#ec4899,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">QuantPulse</span>
-        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.2</span>
+        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.4</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="themeToggleBtn" class="pill-btn" title="切換亮彩／夜霓主題">☀️ 亮彩模式</button>
@@ -392,13 +399,17 @@ __EXTRA_HEAD__
       </div>
     </section>
 
+    <!-- FOMC & Bond Yield Rate-Shock Banner -->
+    <section id="macroRateBanner" class="glass-card" style="padding:11px 15px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></section>
+
     <!-- Position Alert Toast (shown only when user has saved positions) -->
     <section id="posAlertBanner" class="hidden glass-card" style="padding:12px 15px;font-size:12px;"></section>
 
-    <!-- 4 Clean Colorful Tabs -->
+    <!-- 5 Clean Colorful Tabs -->
     <nav class="tab-bar" id="tabBar">
       <button data-tab="today" class="tab-btn active">🌸 今日行動</button>
       <button data-tab="explore" class="tab-btn">🔎 更多候選</button>
+      <button data-tab="history" class="tab-btn">📜 推薦紀錄</button>
       <button data-tab="chart" class="tab-btn">📈 圖表分析</button>
       <button data-tab="record" class="tab-btn">📊 成績單 &amp; 導航團</button>
     </nav>
@@ -431,7 +442,7 @@ __EXTRA_HEAD__
         </div>
         <div class="step-bubble">
           <div class="step-num" style="background:linear-gradient(135deg,#10b981,#06b6d4);">2</div>
-          <div><div style="font-weight:800;">只掛 GTC +65% 止盈</div><div style="color:var(--ink-muted);">唔掛盤中止蝕，避免假跌穿掃損！</div></div>
+          <div><div style="font-weight:800;">掛 GTC +65% 止盈 · 睇收市止蝕</div><div style="color:var(--ink-muted);">唔掛盤中市價止蝕；若正股收市跌穿止蝕位再紀律離場！</div></div>
         </div>
         <div class="step-bubble">
           <div class="step-num" style="background:linear-gradient(135deg,#f472b6,#fb923c);">3</div>
@@ -478,7 +489,29 @@ __EXTRA_HEAD__
       </details>
     </section>
 
-    <!-- TAB 3: Interactive Technical Stock Chart (Unlimited Global Search + D/W/M + Elliott/Channel/Fib/MACD/RSI) -->
+    <!-- TAB 3: Persistent TIER_1 & TIER_2 Recommendation History -->
+    <section id="tab-history" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="glass-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">📜 歷史推薦組合紀錄（TIER_1 &amp; TIER_2）</h2>
+            <p id="histSummarySub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);">自動追蹤每次版本、組合、止盈止蝕、當時債息／議息倒數及現價表現。</p>
+          </div>
+          <input id="histSearchInput" type="text" placeholder="搜尋代號 (如 HD / NKE)" style="width:165px;" />
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="histFilterBar">
+          <button data-hf="ALL" class="pill-btn active hist-filter-btn">全部</button>
+          <button data-hf="BASKET" class="pill-btn hist-filter-btn">🎯 籃子精選</button>
+          <button data-hf="TIER_1" class="pill-btn hist-filter-btn">⭐ TIER_1</button>
+          <button data-hf="TIER_2" class="pill-btn hist-filter-btn">👀 TIER_2</button>
+          <button data-hf="SL_BROKEN" class="pill-btn hist-filter-btn">🛑 已破止蝕</button>
+          <button data-hf="TARGET_HIT" class="pill-btn hist-filter-btn">🎉 已達標</button>
+        </div>
+      </div>
+      <div id="historyListWrap" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </section>
+
+    <!-- TAB 4: Interactive Technical Stock Chart (Unlimited Global Search + D/W/M + Elliott/Channel/Fib/MACD/RSI) -->
     <section id="tab-chart" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div class="glass-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -787,16 +820,31 @@ __DATA_INIT_BLOCK__
       if (u === "RISK_ON") { b.className = "badge badge-bull"; b.textContent = "☀️ 多頭順風"; }
       else if (u === "RISK_OFF") { b.className = "badge badge-bear"; b.textContent = "☂️ 高波防禦"; }
       else { b.className = "badge badge-warn"; b.textContent = "🌤 震盪均衡"; }
-      document.getElementById("datePill").textContent = `${DATA.run_date} · v5.2`;
-      document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)}`;
+      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.4'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
+      document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)} · 10Y ${fmt(reg.tnx_yield ?? 0, 2)}%`;
       const cashPct = fmt((TARGET_PORT && TARGET_PORT.cash_reserve_pct) ?? 100, 1);
       const speech = allocs.length
-        ? `今日嚴選 ${allocs.length} 張高質素「賺大過蝕」價差，其餘 ${cashPct}% 現金穩穩收息～記得只掛 +65% 止盈單就得啦！`
+        ? `今日嚴選 ${allocs.length} 張高質素「賺大過蝕」價差，其餘 ${cashPct}% 現金穩穩收息～已同時標明止盈同收市止蝕參考！`
         : `今日大市未有啱心水嘅靚價單，寧缺勿濫！100% 資金留喺現金池安全收息，等機會再出手～`;
       document.getElementById("heroSpeech").textContent = speech;
       document.getElementById("mainHeading").textContent = allocs.length
         ? `小脈今日精選：${allocs.map(a => a.symbol).join("、")} ✨`
         : `今日安心觀望，守護本金最緊要 ✨`;
+
+      // FOMC & Bond Yield Impact Banner
+      const rb = document.getElementById("macroRateBanner");
+      const rr = reg.rate_regime || "RATE_STABLE";
+      const rCls = (rr === "RATE_SHOCK_UP" || reg.fomc_window) ? "badge-bear" : (rr === "RATE_ELEVATED" ? "badge-warn" : (rr === "RATE_EASING" ? "badge-bull" : "badge-soft"));
+      const fomcTxt = reg.next_fomc_date
+        ? `📅 下次議息 ${reg.next_fomc_date}（倒數 ${reg.days_to_fomc} 日${reg.next_fomc_has_dotplot ? ' · 點陣圖' : ''}）`
+        : `📅 議息排期待更新`;
+      rb.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge ${rCls}">${escHtml(reg.rate_label_zh || '利率平穩')}</span>
+          <span class="mono" style="font-weight:700;">10Y ${fmt(reg.tnx_yield ?? 0, 2)}% (5日 ${(reg.tnx_5d_chg_bps ?? 0) >= 0 ? '+' : ''}${fmt(reg.tnx_5d_chg_bps ?? 0, 0)}bps) · 短債 ${fmt(reg.irx_yield ?? 0, 2)}%</span>
+          <span class="badge badge-soft">${escHtml(fomcTxt)}</span>
+        </div>
+        <div style="color:var(--ink-muted);line-height:1.4;">${escHtml(reg.rate_summary_zh || '')}</div>`;
     }
 
     function computeFittedBasket() {
@@ -850,24 +898,27 @@ __DATA_INIT_BLOCK__
         const isBull = a.payoff_type === "DEBIT_BULL";
         const card = document.createElement("div");
         card.className = "pick-card";
+        const rateWarn = a.rate_sensitive && (REGIME.rate_regime === "RATE_SHOCK_UP" || REGIME.rate_regime === "RATE_ELEVATED" || REGIME.fomc_window);
         card.innerHTML = `
           <div style="display:flex;align-items:center;gap:11px;">
             <img class="avatar-ring" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="${isBull ? '多頭' : '防禦'}" />
             <div style="flex:1;min-width:0;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
-                <b class="mono" style="font-size:18px;">${a.symbol}</b>
+                <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
                 <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
+                <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.4')}</span>
+                ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
               </div>
-              <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry}</div>
+              <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
             </div>
             <button class="grad-btn track-btn" style="padding:7px 13px;font-size:12px;">＋記倉</button>
           </div>
           <div class="grid-4" style="font-size:12px;">
             <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">成本(最多蝕)</div><div class="mono" style="font-weight:800;font-size:14px;">$${fmt(a.debit_usd * a.effQty, 0)}</div></div>
             <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">最高賺 (${fmt(a.reward_risk_ratio, 2)}x)</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--mint);">+$${fmt(a.max_profit_usd * a.effQty, 0)}</div></div>
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">換月提醒日</div><div class="mono" style="font-weight:800;font-size:13px;">${a.roll_exit_date.slice(5)}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🎯 GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
+            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🛑 止蝕 (收市確認)</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">正股 $${a.stock_sl ? fmt(a.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權-40% $${a.gtc_sl_sh ?? '—'}</div></div>
           </div>`;
         card.querySelector(".track-btn").addEventListener("click", () => {
           addTrackedPosition({
@@ -922,24 +973,26 @@ __DATA_INIT_BLOCK__
             : (o.tier === "TIER_2" ? `<span class="badge badge-warn">👀 觀察</span>` : `<span class="badge badge-bear">⛔ 封鎖</span>`);
           const card = document.createElement("div");
           card.className = "pick-card";
+          const rateWarn = o.rate_sensitive && (REGIME.rate_regime === "RATE_SHOCK_UP" || REGIME.rate_regime === "RATE_ELEVATED" || REGIME.fomc_window);
           card.innerHTML = `
             <div style="display:flex;align-items:center;gap:10px;">
               <img class="avatar-ring" style="width:44px;height:44px;" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="" />
               <div style="flex:1;min-width:0;">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   ${tBadge}
-                  <b class="mono" style="font-size:16px;">${o.symbol}</b>
+                  <b class="mono" style="font-size:16px;">${escHtml(o.symbol)}</b>
                   <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(o.spot)}</span>
+                  ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率</span>` : ''}
                 </div>
-                <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${o.primary_legs}</div>
+                <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(o.primary_legs)}</div>
               </div>
               <button class="pill-btn exp-chart" style="font-weight:700;" title="睇圖表分析">📈</button>
               <button class="pill-btn exp-track" style="font-weight:800;">＋記倉</button>
             </div>
             <div class="grid-4" style="font-size:11px;">
-              <div class="stat-mini"><div style="color:var(--ink-muted);">成本</div><div class="mono" style="font-weight:800;">$${fmt(o.primary_capital_1c, 0)}</div></div>
-              <div class="stat-mini"><div style="color:var(--ink-muted);">最高賺</div><div class="mono" style="font-weight:800;color:var(--mint);">+$${fmt(o.primary_credit_1c, 0)}</div></div>
-              <div class="stat-mini"><div style="color:var(--ink-muted);">GTC止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${o.primary_gtc_tp_sh}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">成本 / 最高賺</div><div class="mono" style="font-weight:800;">$${fmt(o.primary_capital_1c, 0)} / <span style="color:var(--mint);">+$${fmt(o.primary_credit_1c, 0)}</span></div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">🎯 GTC止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${o.primary_gtc_tp_sh}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 止蝕(收市)</div><div class="mono" style="font-weight:800;color:var(--bear);">$${o.stock_sl ? fmt(o.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權 $${o.primary_gtc_sl_sh ?? '—'}</div></div>
               <div class="stat-mini"><div style="color:var(--ink-muted);">歷史勝率</div><div class="mono" style="font-weight:800;">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%</div></div>
             </div>`;
           card.querySelector(".exp-chart").addEventListener("click", () => openStockChart(o.symbol));
@@ -2032,6 +2085,73 @@ __DATA_INIT_BLOCK__
     tcCanvas.addEventListener("touchend", () => { tcState.pinchDist = null; });
     new ResizeObserver(drawTcChart).observe(document.getElementById("tcWrap"));
 
+    let histFilter = "ALL";
+    function renderHistory() {
+      const listAll = DATA.history || [];
+      const q = (document.getElementById("histSearchInput").value || "").trim().toLowerCase();
+      const filt = listAll.filter(e => {
+        if (histFilter === "BASKET" && !e.in_basket) return false;
+        if (histFilter === "TIER_1" && e.tier !== "TIER_1") return false;
+        if (histFilter === "TIER_2" && e.tier !== "TIER_2") return false;
+        if (histFilter === "SL_BROKEN" && e.status !== "SL_BROKEN") return false;
+        if (histFilter === "TARGET_HIT" && e.status !== "TARGET_HIT") return false;
+        if (q && !(String(e.symbol || "").toLowerCase().includes(q) || String(e.name || "").toLowerCase().includes(q) || String(e.git_commit || "").toLowerCase().includes(q))) return false;
+        return true;
+      });
+      const t1n = listAll.filter(x => x.tier === "TIER_1").length;
+      const t2n = listAll.filter(x => x.tier === "TIER_2").length;
+      const hitn = listAll.filter(x => x.status === "TARGET_HIT").length;
+      const sln = listAll.filter(x => x.status === "SL_BROKEN").length;
+      document.getElementById("histSummarySub").textContent =
+        `共紀錄 ${listAll.length} 筆（TIER_1: ${t1n} · TIER_2: ${t2n} · 達標: ${hitn} · 破止蝕: ${sln}）`;
+
+      const wrap = document.getElementById("historyListWrap");
+      if (!filt.length) {
+        wrap.innerHTML = `<div class="glass-card" style="padding:18px;font-size:13px;color:var(--ink-muted);text-align:center;">呢個篩選暫無歷史紀錄～</div>`;
+        return;
+      }
+      wrap.innerHTML = filt.slice(0, 120).map(e => {
+        const isBull = e.payoff_type === "DEBIT_BULL";
+        const stMap = {
+          TARGET_HIT: ["badge-bull", "🎉 達標"],
+          SL_BROKEN: ["badge-bear", "🛑 破止蝕"],
+          ROLL_DUE: ["badge-warn", "⏰ 待換月"],
+          EXPIRED: ["badge-soft", "⌛ 已到期"],
+          ACTIVE: ["badge-soft", "● 追蹤中"],
+        };
+        const [stCls, stTxt] = stMap[e.status] || stMap.ACTIVE;
+        const pct = Number(e.dir_spot_pct || 0);
+        const pctCol = pct >= 0 ? "var(--mint)" : "var(--bear)";
+        return `
+          <div class="pick-card" style="padding:12px 14px;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="mono" style="font-size:11px;color:var(--ink-muted);font-weight:700;">${escHtml(e.run_date)}</span>
+                <span class="badge ${e.in_basket ? 'badge-bull' : (e.tier === 'TIER_1' ? 'badge-bull' : 'badge-warn')}">${e.in_basket ? '🎯 精選' : escHtml(e.tier)}</span>
+                <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? 'CALL' : 'PUT'}</span>
+                <b class="mono" style="font-size:15px;">${escHtml(e.symbol)}</b>
+                <span class="badge badge-soft mono">${escHtml(e.app_version || '')} ${escHtml(e.git_commit || '')}</span>
+                ${e.rate_sensitive ? `<span class="badge badge-warn">利率敏感</span>` : ''}
+              </div>
+              <span class="badge ${stCls}">${stTxt}</span>
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--ink-muted);">${escHtml(e.legs)} · 成本 $${fmt(e.debit_usd, 0)} / 最高 +$${fmt(e.max_profit_usd, 0)}</div>
+            <div class="grid-4" style="font-size:11px;">
+              <div class="stat-mini"><div style="color:var(--ink-muted);">開倉→現價</div><div class="mono" style="font-weight:800;">$${fmt(e.entry_spot)} → $${fmt(e.live_spot)} <span style="color:${pctCol};">(${pct >= 0 ? '+' : ''}${fmt(pct, 1)}%)</span></div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">🎯 止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${e.tp_sh ?? '—'}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 止蝕(收市)</div><div class="mono" style="font-weight:800;color:var(--bear);">正股 $${e.stock_sl ? fmt(e.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權 $${e.opt_sl_ref_sh ?? '—'}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">當時債息/議息</div><div class="mono" style="font-weight:700;">10Y ${e.tnx_yield ? fmt(e.tnx_yield, 2) + '%' : '—'} · ${e.days_to_fomc !== null && e.days_to_fomc !== undefined ? '議息' + e.days_to_fomc + '日' : (e.regime || '—')}</div></div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+    document.querySelectorAll(".hist-filter-btn").forEach(btn => btn.addEventListener("click", () => {
+      histFilter = btn.dataset.hf;
+      document.querySelectorAll(".hist-filter-btn").forEach(b => b.classList.toggle("active", b === btn));
+      renderHistory();
+    }));
+    document.getElementById("histSearchInput").addEventListener("input", renderHistory);
+
     function bootAll() {
       CHARTS = DATA.charts || {};
       mountImages();
@@ -2039,6 +2159,7 @@ __DATA_INIT_BLOCK__
       renderPositionTracker();
       renderToday();
       renderExplore();
+      renderHistory();
       renderRecord();
       tcState.indCache = {};
       initTcControls();
@@ -2197,9 +2318,55 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
                 ch_res = compute_channel_lines(candles_dicts, use_log=(fib_res.get("scale_used") == "log"))
                 charts[s] = {"b": bars_compact, "ew": ew_res, "ch": ch_res, "fib": fib_res}
 
+    row_map = {str(r["s"]): r for r in rows}
+    short_commit = get_short_commit(Path(settings["_project_root"]))
+    # Enrich options & target_portfolio allocations with explicit closing-basis stock_sl, version & rate-sensitivity flags!
+    for o in options_data:
+        sym = str(o.get("symbol") or "")
+        ri = row_map.get(sym, {})
+        is_bull = o.get("primary_payoff_type") == "DEBIT_BULL"
+        o["stock_sl"] = compute_structural_stock_sl(
+            spot=float(o.get("spot") or ri.get("c") or 0.0),
+            ma50=ri.get("m50"),
+            ma200=ri.get("m200"),
+            bt_sl=ri.get("sl"),
+            is_bull=is_bull,
+        )
+        o["rate_sensitive"] = is_rate_sensitive(sym, str(o.get("sector") or ri.get("sec") or ""))
+        o["app_version"] = APP_VERSION
+        o["git_commit"] = short_commit
+
+    for a in (target_portfolio or {}).get("allocations", []):
+        sym = str(a.get("symbol") or "")
+        ri = row_map.get(sym, {})
+        is_bull = a.get("payoff_type") == "DEBIT_BULL"
+        a["stock_sl"] = compute_structural_stock_sl(
+            spot=float(a.get("spot") or ri.get("c") or 0.0),
+            ma50=ri.get("m50"),
+            ma200=ri.get("m200"),
+            bt_sl=ri.get("sl"),
+            is_bull=is_bull,
+        )
+        a["rate_sensitive"] = is_rate_sensitive(sym, str(a.get("sector") or ri.get("sec") or ""))
+        a["app_version"] = APP_VERSION
+        a["git_commit"] = short_commit
+
+    history_entries = update_recommendation_history(
+        project_root=Path(settings["_project_root"]),
+        run_date=date_str,
+        options_data=options_data,
+        rows=rows,
+        target_portfolio=target_portfolio,
+        macro_regime=macro_regime,
+        app_version=APP_VERSION,
+        git_commit=short_commit,
+    )
+
     return {
         "run_date": date_str,
-        "model_version": "v5.2_barbell_asymmetric_debit",
+        "app_version": APP_VERSION,
+        "git_commit": short_commit,
+        "model_version": "v5.4_barbell_asymmetric_debit",
         "bull_count": sum(1 for r in rows if r.get("act") == "BULL_ALPHA"),
         "bear_count": sum(1 for r in rows if r.get("act") == "BEAR_SHORT"),
         "macro_regime": macro_regime,
@@ -2212,6 +2379,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "trades": {},
         "catalysts": catalysts,
         "options": options_data,
+        "history": history_entries[:160],
     }
 
 

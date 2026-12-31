@@ -6,6 +6,7 @@ the multi-year walk-forward portfolio backtester.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import math
 from typing import Any
 
@@ -13,6 +14,122 @@ import numpy as np
 import pandas as pd
 
 from src.storage.db import QuantStorage
+
+# Official Federal Reserve 2027 FOMC decision dates (day 2, 14:00 ET release; federalreserve.gov)
+FOMC_MEETING_DATES: list[tuple[str, str, bool]] = [
+    ("2027-01-27", "FOMC 議息決議", False),
+    ("2027-03-17", "FOMC 議息＋點陣圖", True),
+    ("2027-04-28", "FOMC 議息決議", False),
+    ("2027-06-09", "FOMC 議息＋點陣圖", True),
+    ("2027-07-28", "FOMC 議息決議", False),
+    ("2027-09-15", "FOMC 議息＋點陣圖", True),
+    ("2027-10-27", "FOMC 貨幣政策策略會議", False),
+    ("2027-11-17", "FOMC 議息＋點陣圖", True),
+    ("2028-01-26", "FOMC 議息決議", False),
+]
+
+RATE_SENSITIVE_SECTORS = {"Consumer Discretionary", "Real Estate", "Utilities"}
+RATE_SENSITIVE_SYMBOLS = {"HD", "LOW", "NKE", "XLY", "TLT", "NEE", "OXY"}
+
+
+def _norm_yield(val: float) -> float:
+    return val / 10.0 if val > 15.0 else val
+
+
+def evaluate_rate_environment(
+    tnx_df: pd.DataFrame,
+    irx_df: pd.DataFrame | None = None,
+    as_of_date: str | None = None,
+) -> dict[str, Any]:
+    """Computes live ^TNX / ^IRX yield shock metrics and next FOMC countdown."""
+    ref_str = as_of_date or datetime.now().strftime("%Y-%m-%d")
+    try:
+        ref_dt = datetime.strptime(ref_str[:10], "%Y-%m-%d")
+    except ValueError:
+        ref_dt = datetime.now()
+
+    tnx_val = 4.20
+    tnx_1d_bps = 0.0
+    tnx_5d_bps = 0.0
+    tnx_15d_bps = 0.0
+    if tnx_df is not None and not tnx_df.empty:
+        t_s = tnx_df.sort_values("trade_date")["close"].astype(float).apply(_norm_yield).reset_index(drop=True)
+        tnx_val = round(float(t_s.iloc[-1]), 2)
+        if len(t_s) >= 2:
+            tnx_1d_bps = round((float(t_s.iloc[-1]) - float(t_s.iloc[-2])) * 100.0, 1)
+        if len(t_s) >= 6:
+            tnx_5d_bps = round((float(t_s.iloc[-1]) - float(t_s.iloc[-6])) * 100.0, 1)
+        if len(t_s) >= 16:
+            tnx_15d_bps = round((float(t_s.iloc[-1]) - float(t_s.iloc[-16])) * 100.0, 1)
+
+    irx_val = 4.20
+    if irx_df is not None and not irx_df.empty:
+        i_s = irx_df.sort_values("trade_date")["close"].astype(float).apply(_norm_yield)
+        irx_val = round(float(i_s.iloc[-1]), 2)
+
+    curve_bps = round((tnx_val - irx_val) * 100.0, 0)
+
+    # Upcoming FOMC meeting lookup
+    next_fomc_date = None
+    next_fomc_label = "暫無排期"
+    next_fomc_dotplot = False
+    days_to_fomc = None
+    for d_str, lbl, has_sep in FOMC_MEETING_DATES:
+        m_dt = datetime.strptime(d_str, "%Y-%m-%d")
+        diff = (m_dt - ref_dt).days
+        if diff >= 0:
+            next_fomc_date = d_str
+            next_fomc_label = lbl
+            next_fomc_dotplot = has_sep
+            days_to_fomc = diff
+            break
+
+    fomc_window = days_to_fomc is not None and 0 <= days_to_fomc <= 3
+    if tnx_1d_bps >= 10.0 or tnx_5d_bps >= 15.0 or tnx_15d_bps >= 25.0:
+        rate_regime = "RATE_SHOCK_UP"
+        rate_label_zh = "債息急升警戒"
+        rate_summary_zh = (
+            f"10年美債息 {tnx_val:.2f}%（單日 {tnx_1d_bps:+.0f}bps / 5日 {tnx_5d_bps:+.0f}bps / 15日 {tnx_15d_bps:+.0f}bps）偏鷹急升，"
+            "壓抑房產零售（如 HD/XLY）、公用股及長債（TLT）；宜嚴控多頭並留意高現金收息底盤。"
+        )
+    elif tnx_5d_bps <= -15.0 or tnx_15d_bps <= -25.0:
+        rate_regime = "RATE_EASING"
+        rate_label_zh = "債息回落順風"
+        rate_summary_zh = (
+            f"10年美債息 {tnx_val:.2f}%（5日 {tnx_5d_bps:+.0f}bps / 15日 {tnx_15d_bps:+.0f}bps）顯著回落，"
+            "有利估值修復及利率敏感股（成長科技、非必需消費、長債 TLT）。"
+        )
+    elif tnx_val >= 5.0:
+        rate_regime = "RATE_ELEVATED"
+        rate_label_zh = "高息壓力區 (≥5%)"
+        rate_summary_zh = (
+            f"10年美債息企喺 {tnx_val:.2f}% 高位（短債現金息率 {irx_val:.2f}%），"
+            "現金底盤收息吸引，但房產及高估值股仍受折現率壓抑。"
+        )
+    else:
+        rate_regime = "RATE_STABLE"
+        rate_label_zh = "利率環境平穩"
+        rate_summary_zh = f"10年美債息 {tnx_val:.2f}%（5日 {tnx_5d_bps:+.0f}bps），短債收息 {irx_val:.2f}%，無明顯利率衝擊。"
+
+    if fomc_window and next_fomc_date:
+        rate_summary_zh = f"【距 {next_fomc_date} {next_fomc_label} 僅 {days_to_fomc} 日】波幅易放大，留意減倉或只開定義風險價差！" + rate_summary_zh
+
+    return {
+        "tnx_yield": tnx_val,
+        "irx_yield": irx_val,
+        "yield_curve_bps": curve_bps,
+        "tnx_1d_chg_bps": tnx_1d_bps,
+        "tnx_5d_chg_bps": tnx_5d_bps,
+        "tnx_15d_chg_bps": tnx_15d_bps,
+        "rate_regime": rate_regime,
+        "rate_label_zh": rate_label_zh,
+        "rate_summary_zh": rate_summary_zh,
+        "next_fomc_date": next_fomc_date,
+        "next_fomc_label": next_fomc_label,
+        "next_fomc_has_dotplot": next_fomc_dotplot,
+        "days_to_fomc": days_to_fomc,
+        "fomc_window": fomc_window,
+    }
 
 
 def yang_zhang_vol_series(df: pd.DataFrame, window: int = 20) -> pd.Series:
@@ -133,6 +250,7 @@ def evaluate_live_macro_regime(storage: QuantStorage) -> dict[str, Any]:
     qqq_df = storage.get_ohlcv("QQQ")
     vix_df = storage.get_ohlcv("VIX")
     tnx_df = storage.get_ohlcv("TNX")
+    irx_df = storage.get_ohlcv("IRX")
     hk_df = storage.get_ohlcv("2800.HK")
 
     hist = compute_historical_regime_series(spy_df, vix_df)
@@ -174,11 +292,8 @@ def evaluate_live_macro_regime(storage: QuantStorage) -> dict[str, Any]:
         qm50 = float(qc.rolling(50).mean().iloc[-1])
         qqq_p50 = round(((float(qc.iloc[-1]) - qm50) / qm50) * 100.0, 2) if qm50 > 0 else 0.0
 
-    tnx_val = 4.20
-    if not tnx_df.empty:
-        tc = float(tnx_df.sort_values("trade_date")["close"].astype(float).iloc[-1])
-        # ^TNX on Yahoo is quoted as 42.5 -> 4.25% or 4.25 directly depending on feed
-        tnx_val = round(tc / 10.0 if tc > 15.0 else tc, 2)
+    rate_info = evaluate_rate_environment(tnx_df, irx_df, as_of_date=str(hist.index[-1]))
+    tnx_val = rate_info["tnx_yield"]
 
     hk_regime = "NEUTRAL_CHOP"
     hk_p50 = 0.0
@@ -227,6 +342,7 @@ def evaluate_live_macro_regime(storage: QuantStorage) -> dict[str, Any]:
         "vix": vix_val,
         "vix_ratio20": vix_rat,
         "tnx_yield": tnx_val,
+        **rate_info,
         "spy_close": round(spy_px, 2),
         "spy_vs_ma50_pct": spy_p50,
         "spy_vs_ma200_pct": spy_p200,
