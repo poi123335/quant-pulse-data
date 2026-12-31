@@ -347,22 +347,45 @@
       <button data-tab="record" class="tab-btn">📊 成績單 &amp; 導航團</button>
     </nav>
 
-    <!-- TAB 1: Today's Simple Action -->
+    <!-- TAB 1: Today's Simple Dual-Track Action -->
     <section id="tab-today" class="tab-panel" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- 1-Tap Dual-Track Allocation Switcher -->
+      <div id="allocModeBar" class="glass-card" style="padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:12px;font-weight:800;color:var(--accent);margin-right:2px;">配置模式：</span>
+          <button data-mode="dual" class="pill-btn active mode-btn">⚡ 雙軌 50/25/25</button>
+          <button data-mode="barbell" class="pill-btn mode-btn">🛡️ 保守槓鈴 0/25/75</button>
+          <button data-mode="stock75" class="pill-btn mode-btn">📈 純碎股穩健 75/0/25</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;font-size:12px;">
+          <span style="color:var(--ink-muted);">本金 USD</span>
+          <input id="portCapInput" type="number" min="1000" step="500" value="8000" class="mono" style="width:88px;font-weight:700;" />
+        </div>
+      </div>
+
       <!-- 3 Big Essential KPI Cards -->
       <div id="kpiStrip" class="grid-3"></div>
 
-      <!-- Today's Picks -->
-      <div class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+      <!-- Track A: Fractional Stock Swing Sleeve (Zero Theta, 24d Rotation) -->
+      <div id="stockTrackCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
-            <h2 style="margin:0;font-size:16px;font-weight:800;">🎯 今日精選策略（只留必要數字）</h2>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">📈 正股碎股波段（零 Theta · 零期權價差）</h2>
+            <p id="stockTrackSub" style="margin:3px 0 0;font-size:12px;color:var(--ink-muted);"></p>
+          </div>
+          <button id="trackAllStockBtn" class="grad-btn" style="padding:7px 14px;font-size:12px;">⚡ 一鍵全記正股</button>
+        </div>
+        <div id="stockPicksGrid" class="grid-2"></div>
+      </div>
+
+      <!-- Track B: Barbell Debit Spreads (v5.5 TIER_1 Only) -->
+      <div id="optTrackCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">🎯 槓鈴期權精選（v5.5 嚴選 TIER_1）</h2>
             <p id="targetPortSub" style="margin:3px 0 0;font-size:12px;color:var(--ink-muted);"></p>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;font-size:12px;">
-            <span style="color:var(--ink-muted);">本金 USD</span>
-            <input id="portCapInput" type="number" min="1000" step="500" value="8000" class="mono" style="width:88px;font-weight:700;" />
-          </div>
+          <button id="trackAllOptBtn" class="grad-btn hidden" style="padding:7px 14px;font-size:12px;">⚡ 一鍵全記期權</button>
         </div>
         <div id="todayPicksGrid" class="grid-2"></div>
       </div>
@@ -371,30 +394,43 @@
       <div class="grid-3">
         <div class="step-bubble">
           <div class="step-num" style="background:linear-gradient(135deg,#3b82f6,#6366f1);">1</div>
-          <div><div style="font-weight:800;">開市限價買入</div><div style="color:var(--ink-muted);">最多只蝕開倉成本（~2.5% 本金）</div></div>
+          <div><div style="font-weight:800;">正股零 Theta · 期權嚴控細注</div><div style="color:var(--ink-muted);">碎股領漲打底，期權最多只蝕開倉成本</div></div>
         </div>
         <div class="step-bubble">
           <div class="step-num" style="background:linear-gradient(135deg,#10b981,#06b6d4);">2</div>
-          <div><div style="font-weight:800;">掛 GTC +65% 止盈 · 睇收市止蝕</div><div style="color:var(--ink-muted);">唔掛盤中市價止蝕；若正股收市跌穿止蝕位再紀律離場！</div></div>
+          <div><div style="font-weight:800;">掛 GTC +65% 止盈 · 睇收市止蝕</div><div style="color:var(--ink-muted);">唔掛盤中市價止蝕；收市跌穿止蝕位再紀律離場！</div></div>
         </div>
         <div class="step-bubble">
           <div class="step-num" style="background:linear-gradient(135deg,#f472b6,#fb923c);">3</div>
-          <div><div style="font-weight:800;">剩 14 日換月</div><div style="color:var(--ink-muted);">未達標就平倉收返殘值～</div></div>
+          <div><div style="font-weight:800;">正股 24 日輪動 · 期權 14 日換月</div><div style="color:var(--ink-muted);">定期汰弱留強，未動用資金留美債池收息～</div></div>
         </div>
       </div>
 
-      <!-- My Tracked Positions -->
-      <div id="positionsCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:10px;">
+      <!-- My Dual-Track Positions Monitor -->
+      <div id="positionsCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <h2 style="margin:0;font-size:15px;font-weight:800;">💼 我的持倉監控</h2>
+          <h2 style="margin:0;font-size:15px;font-weight:800;">💼 我的雙軌持倉監控</h2>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button id="exportPosBtn" class="pill-btn">匯出</button>
+            <button id="exportPosBtn" class="pill-btn">匯出雙軌備份</button>
             <button id="importPosBtn" class="pill-btn">匯入</button>
             <input id="importPosFile" type="file" accept=".json,application/json" class="hidden" />
-            <button id="clearClosedBtn" class="pill-btn">清空</button>
+            <button id="clearClosedBtn" class="pill-btn">清空全部</button>
           </div>
         </div>
-        <div id="myPositionsWrap" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span style="font-size:12px;font-weight:800;color:var(--mint);">📈 正股碎股持倉 <span id="stockPosCountBadge" class="badge badge-bull mono">0</span></span>
+            <button id="clearStockPosBtn" class="pill-btn" style="font-size:11px;padding:3px 9px;">清空正股</button>
+          </div>
+          <div id="myStockPositionsWrap" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+        <div style="border-top:1px dashed var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span style="font-size:12px;font-weight:800;color:var(--accent);">🎯 期權價差持倉 <span id="optPosCountBadge" class="badge badge-soft mono">0</span></span>
+            <button id="clearOptPosBtn" class="pill-btn" style="font-size:11px;padding:3px 9px;">清空期權</button>
+          </div>
+          <div id="myPositionsWrap" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
       </div>
     </section>
 
@@ -571,13 +607,14 @@
   <script>
     let DATA = window.QuantBridge
       ? JSON.parse(window.QuantBridge.getDashboardJson())
-      : { run_date: "offline", rows: [], catalysts: [], options: [], macro_regime: {}, portfolio_bt: {}, target_portfolio: {} };
+      : { run_date: "offline", rows: [], catalysts: [], options: [], macro_regime: {}, portfolio_bt: {}, target_portfolio: {}, stock_sleeve: {} };
     let ROWS = DATA.rows || [];
     let CATALYSTS = DATA.catalysts || [];
     let OPTIONS = DATA.options || [];
     let REGIME = DATA.macro_regime || {};
     let PORT_BT = DATA.portfolio_bt || {};
     let TARGET_PORT = DATA.target_portfolio || {};
+    let STOCK_SLEEVE = DATA.stock_sleeve || {};
 
     window.reloadFromBridge = function() {
       if (!window.QuantBridge) return;
@@ -588,12 +625,26 @@
       REGIME = DATA.macro_regime || {};
       PORT_BT = DATA.portfolio_bt || {};
       TARGET_PORT = DATA.target_portfolio || {};
+      STOCK_SLEEVE = DATA.stock_sleeve || {};
       bootAll();
     };
     const IMGS = {"hero_guide": "img/hero_guide.webp", "bull_guide": "img/bull_guide.webp", "balance_guide": "img/balance_guide.webp", "bear_guide": "img/bear_guide.webp"};
     const POS_STORAGE_KEY = "quantpulse_v5_barbell_positions";
+    const STOCK_POS_STORAGE_KEY = "quantpulse_v5_stock_positions";
+    const ALLOC_MODE_KEY = "quantpulse_alloc_mode";
+    const ALLOC_CAP_KEY = "quantpulse_ref_capital";
     const THEME_STORAGE_KEY = "quantpulse_ui_theme";
     let exploreDir = "ALL";
+    let allocMode = "dual";
+    try {
+      const sm = localStorage.getItem(ALLOC_MODE_KEY);
+      if (sm === "dual" || sm === "barbell" || sm === "stock75") allocMode = sm;
+    } catch (e) {}
+    const ALLOC_PRESETS = {
+      dual:    { stockPct: 0.50, optPct: 0.25, floorPct: 0.25, label: "雙軌 50/25/25" },
+      barbell: { stockPct: 0.00, optPct: 0.25, floorPct: 0.75, label: "保守槓鈴 0/25/75" },
+      stock75: { stockPct: 0.75, optPct: 0.00, floorPct: 0.25, label: "純碎股穩健 75/0/25" },
+    };
 
     function fmt(v, d = 2) {
       if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
@@ -671,7 +722,7 @@
       document.getElementById("positionsCard").scrollIntoView({ behavior: "smooth", block: "start" });
     });
 
-    // Position Tracker (Preserves v5.2 localStorage schema!)
+    // Dual-Track Position Trackers (Options key preserved verbatim; Stocks use isolated key!)
     function loadSavedPositions() {
       try {
         const raw = localStorage.getItem(POS_STORAGE_KEY);
@@ -682,6 +733,16 @@
       try { localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
       renderPositionTracker();
     }
+    function loadStockPositions() {
+      try {
+        const raw = localStorage.getItem(STOCK_POS_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch (e) { return []; }
+    }
+    function saveStockPositions(list) {
+      try { localStorage.setItem(STOCK_POS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+      renderPositionTracker();
+    }
     function addTrackedPosition(p) {
       const list = loadSavedPositions();
       const key = `${p.symbol}_${p.expiry}_${p.opt_type}_${p.long_strike}_${p.short_strike}`;
@@ -690,11 +751,49 @@
       else list.unshift({ key, added_date: DATA.run_date || new Date().toISOString().slice(0, 10), ...p });
       savePositions(list);
     }
+    function addStockPosition(p) {
+      const list = loadStockPositions();
+      const key = `STK_${p.symbol}`;
+      const hit = list.find(x => x.key === key);
+      if (hit) {
+        const newCost = (Number(hit.cost_usd) || 0) + (Number(p.cost_usd) || 0);
+        const newSh = (Number(hit.shares) || 0) + (Number(p.shares) || 0);
+        hit.shares = Math.round(newSh * 10000) / 10000;
+        hit.cost_usd = Math.round(newCost * 100) / 100;
+        hit.entry_price = newSh > 0 ? Math.round((newCost / newSh) * 100) / 100 : p.entry_price;
+        if (p.stock_sl) hit.stock_sl = p.stock_sl;
+      } else {
+        list.unshift({ key, added_date: DATA.run_date || new Date().toISOString().slice(0, 10), ...p });
+      }
+      saveStockPositions(list);
+    }
     function removeTrackedPosition(key) {
       savePositions(loadSavedPositions().filter(x => x.key !== key));
     }
+    function removeStockPosition(key) {
+      saveStockPositions(loadStockPositions().filter(x => x.key !== key));
+    }
     function daysBetween(d1, d2) {
       return Math.round((new Date(d2 + "T00:00:00Z") - new Date(d1 + "T00:00:00Z")) / 86400000);
+    }
+    function evalStockPos(pos) {
+      const today = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
+      const row = ROWS.find(x => x.s === pos.symbol);
+      const liveSpot = row ? Number(row.c) : Number(pos.entry_price || 0);
+      const sh = Number(pos.shares || 0);
+      const cost = Number(pos.cost_usd || (sh * Number(pos.entry_price || 0)));
+      const curVal = sh * liveSpot;
+      const pnlUsd = curVal - cost;
+      const pnlPct = cost > 0 ? (pnlUsd / cost) * 100 : 0;
+      const remD = pos.exit_review_date ? daysBetween(today, pos.exit_review_date) : 24;
+      const sl = Number(pos.stock_sl || 0);
+      if (sl > 0 && liveSpot <= sl) {
+        return { level: "SL", cls: "badge-bear", tag: "🛑 破位止蝕", pnlUsd, pnlPct, liveSpot, msg: `現價 $${fmt(liveSpot)} 已收穿止蝕位 $${fmt(sl)}，留意紀律離場` };
+      }
+      if (remD <= 0) {
+        return { level: "ROTATE", cls: "badge-warn", tag: "⏰ 24日輪動", pnlUsd, pnlPct, liveSpot, msg: `已達 24 日輪動檢視日，檢查是否換股至最新強勢領漲股` };
+      }
+      return { level: "HOLD", cls: "badge-bull", tag: `持有 · 剩 ${remD}D 輪動`, pnlUsd, pnlPct, liveSpot, msg: `現價 $${fmt(liveSpot)} · 止蝕參考 $${fmt(sl)} · 換股日 ${pos.exit_review_date || '—'}` };
     }
     function evalPos(pos) {
       const today = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
@@ -713,44 +812,76 @@
     }
 
     function renderPositionTracker() {
-      const list = loadSavedPositions();
-      document.getElementById("headerPosCount").textContent = String(list.length);
-      const wrap = document.getElementById("myPositionsWrap");
+      const optList = loadSavedPositions();
+      const stkList = loadStockPositions();
+      document.getElementById("headerPosCount").textContent = String(optList.length + stkList.length);
+      document.getElementById("stockPosCountBadge").textContent = String(stkList.length);
+      document.getElementById("optPosCountBadge").textContent = String(optList.length);
+
+      const stkWrap = document.getElementById("myStockPositionsWrap");
+      const optWrap = document.getElementById("myPositionsWrap");
       const banner = document.getElementById("posAlertBanner");
-      if (!list.length) {
-        banner.classList.add("hidden");
-        wrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:10px;border-radius:14px;background:var(--surface-soft);">仲未有持倉紀錄～見到啱心水嘅推薦卡按 <b>「＋記倉」</b>，小脈每晚同步就會自動幫你睇住止盈同換月日！</div>`;
-        return;
-      }
-      const evals = list.map(p => ({ p, ev: evalPos(p) }));
-      const alerts = evals.filter(x => x.ev.level !== "HOLD");
+
+      const stkEvals = stkList.map(p => ({ p, ev: evalStockPos(p) }));
+      const optEvals = optList.map(p => ({ p, ev: evalPos(p) }));
+      const alerts = [
+        ...stkEvals.filter(x => x.ev.level !== "HOLD").map(x => `${x.p.symbol}(正股)[${x.ev.tag}]`),
+        ...optEvals.filter(x => x.ev.level !== "HOLD").map(x => `${x.p.symbol}(期權)[${x.ev.tag}]`),
+      ];
       if (alerts.length) {
         banner.classList.remove("hidden");
-        banner.innerHTML = `<b>🔔 小脈提醒你有 ${alerts.length} 張持倉到價／到期：</b> ` + alerts.map(x => `<span class="mono">${x.p.symbol} [${x.ev.tag}]</span>`).join(" · ");
+        banner.innerHTML = `<b>🔔 小脈提醒你有 ${alerts.length} 個持倉需處理：</b> ` + alerts.map(t => `<span class="mono">${escHtml(t)}</span>`).join(" · ");
       } else {
         banner.classList.add("hidden");
       }
-      wrap.innerHTML = evals.map(({ p, ev }) => `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:11px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
-          <div style="display:flex;flex-direction:column;gap:3px;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="badge ${ev.cls}">${ev.tag}</span>
-              <b class="mono" style="font-size:14px;">${p.symbol}</b>
-              <span class="mono" style="font-size:12px;color:var(--ink-muted);">${p.qty}張 · $${p.long_strike}/${p.short_strike}${p.opt_type[0]} · ${p.expiry}</span>
+
+      if (!stkList.length) {
+        stkWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有正股碎股持倉～按上方 <b>「⚡ 一鍵全記正股」</b> 或單卡 <b>「＋記正股」</b> 即會自動追蹤浮動盈虧同 24 日輪動！</div>`;
+      } else {
+        stkWrap.innerHTML = stkEvals.map(({ p, ev }) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
+            <div style="display:flex;flex-direction:column;gap:3px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
+                <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
+                <span class="mono" style="font-size:12px;color:var(--ink-muted);">${fmt(p.shares, 4)} 股 · 成本 $${fmt(p.cost_usd, 0)} (@$${fmt(p.entry_price)})</span>
+                <span class="mono" style="font-size:12px;font-weight:800;color:${ev.pnlUsd >= 0 ? 'var(--mint)' : 'var(--bear)'};">${ev.pnlUsd >= 0 ? '+' : ''}$${fmt(ev.pnlUsd, 1)} (${ev.pnlPct >= 0 ? '+' : ''}${fmt(ev.pnlPct, 2)}%)</span>
+              </div>
+              <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
             </div>
-            <div style="font-size:12px;color:var(--ink-muted);">${ev.msg}</div>
-          </div>
-          <button data-rm="${p.key}" class="pill-btn rm-pos-btn">移除</button>
-        </div>`).join("");
-      wrap.querySelectorAll(".rm-pos-btn").forEach(btn => btn.addEventListener("click", () => removeTrackedPosition(btn.dataset.rm)));
+            <button data-rm-stk="${escHtml(p.key)}" class="pill-btn rm-stk-btn">移除</button>
+          </div>`).join("");
+        stkWrap.querySelectorAll(".rm-stk-btn").forEach(btn => btn.addEventListener("click", () => removeStockPosition(btn.dataset.rmStk)));
+      }
+
+      if (!optList.length) {
+        optWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有期權價差持倉～見到心水推薦按 <b>「＋記倉」</b>，小脈自動幫你盯止盈同換月！</div>`;
+      } else {
+        optWrap.innerHTML = optEvals.map(({ p, ev }) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
+            <div style="display:flex;flex-direction:column;gap:3px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
+                <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
+                <span class="mono" style="font-size:12px;color:var(--ink-muted);">${p.qty}張 · $${p.long_strike}/${p.short_strike}${p.opt_type[0]} · ${escHtml(p.expiry)}</span>
+              </div>
+              <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
+            </div>
+            <button data-rm="${escHtml(p.key)}" class="pill-btn rm-pos-btn">移除</button>
+          </div>`).join("");
+        optWrap.querySelectorAll(".rm-pos-btn").forEach(btn => btn.addEventListener("click", () => removeTrackedPosition(btn.dataset.rm)));
+      }
     }
-    document.getElementById("clearClosedBtn").addEventListener("click", () => savePositions([]));
+    document.getElementById("clearStockPosBtn").addEventListener("click", () => saveStockPositions([]));
+    document.getElementById("clearOptPosBtn").addEventListener("click", () => savePositions([]));
+    document.getElementById("clearClosedBtn").addEventListener("click", () => { saveStockPositions([]); savePositions([]); });
     document.getElementById("exportPosBtn").addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify(loadSavedPositions(), null, 2)], { type: "application/json" });
+      const bundle = { schema: "quantpulse_dual_v1", exported_at: new Date().toISOString(), stocks: loadStockPositions(), options: loadSavedPositions() };
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `quantpulse_positions_${DATA.run_date || "backup"}.json`;
+      a.download = `quantpulse_dual_positions_${DATA.run_date || "backup"}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -764,7 +895,12 @@
       rd.onload = () => {
         try {
           const parsed = JSON.parse(String(rd.result || "[]"));
-          if (Array.isArray(parsed)) savePositions(parsed);
+          if (Array.isArray(parsed)) {
+            savePositions(parsed);
+          } else if (parsed && typeof parsed === "object") {
+            if (Array.isArray(parsed.options)) savePositions(parsed.options);
+            if (Array.isArray(parsed.stocks)) saveStockPositions(parsed.stocks);
+          }
         } catch (e) {}
       };
       rd.readAsText(f);
@@ -807,108 +943,246 @@
     }
 
     function computeFittedBasket() {
+      const preset = ALLOC_PRESETS[allocMode] || ALLOC_PRESETS.dual;
       const userCap = Math.max(1000, Number(document.getElementById("portCapInput").value) || 8000);
-      const maxOpt = userCap * 0.25;
+      const stockBudget = userCap * preset.stockPct;
+      const optBudget = userCap * preset.optPct;
+
+      // Track A: Stock fractional leaders
+      const stkAll = (STOCK_SLEEVE && Array.isArray(STOCK_SLEEVE.allocations)) ? STOCK_SLEEVE.allocations : [];
+      const stkFitted = [];
+      let usedStock = 0;
+      if (stockBudget > 0 && stkAll.length > 0) {
+        const perTicket = Math.round((stockBudget / stkAll.length) * 100) / 100;
+        stkAll.forEach(s => {
+          const sh = s.spot > 0 ? Math.round((perTicket / s.spot) * 10000) / 10000 : 0;
+          usedStock += perTicket;
+          stkFitted.push({ ...s, allocUsd: perTicket, allocShares: sh });
+        });
+      }
+
+      // Track B: v5.5 TIER_1 Option Debit Spreads
       const allocs = (TARGET_PORT && TARGET_PORT.allocations) || [];
-      let used = 0, maxP = 0;
+      let usedOpt = 0, maxP = 0;
       const fitted = [];
-      allocs.forEach(a => {
-        if (used + a.debit_usd <= maxOpt + 25) {
-          const mult = Math.max(1, Math.min(3, Math.floor((maxOpt / Math.max(3, allocs.length)) / a.debit_usd) || 1));
-          const effQty = (used + a.debit_usd * mult <= maxOpt) ? mult : 1;
-          used += a.debit_usd * effQty;
-          maxP += a.max_profit_usd * effQty;
-          fitted.push({ ...a, effQty });
-        }
-      });
-      return { userCap, cashUsd: Math.max(0, userCap - used), cashPct: (Math.max(0, userCap - used) / userCap) * 100, used, maxP, fitted };
+      if (optBudget > 0) {
+        allocs.forEach(a => {
+          if (usedOpt + a.debit_usd <= optBudget + 25) {
+            const mult = Math.max(1, Math.min(3, Math.floor((optBudget / Math.max(3, allocs.length)) / a.debit_usd) || 1));
+            const effQty = (usedOpt + a.debit_usd * mult <= optBudget) ? mult : 1;
+            usedOpt += a.debit_usd * effQty;
+            maxP += a.max_profit_usd * effQty;
+            fitted.push({ ...a, effQty });
+          }
+        });
+      }
+
+      const cashUsd = Math.max(0, userCap - usedStock - usedOpt);
+      return {
+        preset, userCap, stockBudget, optBudget,
+        usedStock, stkFitted,
+        usedOpt, maxP, fitted,
+        cashUsd, cashPct: (cashUsd / userCap) * 100,
+      };
     }
 
     function renderToday() {
+      document.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === allocMode));
       const pf = PORT_BT || {};
+      const sc = pf.structure_comparison || {};
       const yr = formatYearsLabel(getLookbackYears(pf));
-      const portRet = pf.portfolio_total_return_pct ?? 0;
-      const spyRet = pf.spy_total_return_pct ?? 0;
-      const spyCmp = portRet >= spyRet ? "跑贏" : "對比";
       const f = computeFittedBasket();
+
+      const modeStats = allocMode === "dual"
+        ? (sc.dual_track_50_25_25 || pf)
+        : (allocMode === "stock75" ? (sc.stock_swing_75 || pf) : (sc.barbell_spread || pf));
+      const dispRet = modeStats.total_return_pct ?? pf.portfolio_total_return_pct ?? 0;
+      const dispDd = modeStats.max_dd_pct ?? pf.portfolio_max_dd_pct ?? 0;
+      const dispSh = modeStats.sharpe ?? pf.portfolio_sharpe ?? 0;
+
+      const activeTotal = f.usedStock + f.usedOpt;
+      const skyTitle = allocMode === "dual"
+        ? "⚡ 雙軌投入 (正股 + 期權)"
+        : (allocMode === "stock75" ? "📈 正股碎股投入" : "🎯 今日期權投入");
+      const skySub = allocMode === "dual"
+        ? `正股 $${fmt(f.usedStock, 0)} · 期權 $${fmt(f.usedOpt, 0)}`
+        : (allocMode === "stock75" ? `${f.stkFitted.length} 隻領漲 · 零 Theta` : `目標最高賺 +$${fmt(f.maxP, 0)}`);
+
       document.getElementById("kpiStrip").innerHTML = `
         <div class="kpi-tile kpi-mint">
-          <div style="font-size:12px;opacity:.92;font-weight:700;">🛡️ 安心現金底盤</div>
+          <div style="font-size:12px;opacity:.92;font-weight:700;">🛡️ 安心美債現金</div>
           <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">$${fmt(f.cashUsd, 0)}</div>
-          <div style="font-size:12px;opacity:.92;margin-top:2px;">佔總本金 ${fmt(f.cashPct, 1)}% · 穩賺利息</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">佔本金 ${fmt(f.cashPct, 1)}%（含未動用預算）</div>
         </div>
         <div class="kpi-tile kpi-sky">
-          <div style="font-size:12px;opacity:.92;font-weight:700;">🎯 今日期權投入</div>
-          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">$${fmt(f.used, 0)}</div>
-          <div style="font-size:12px;opacity:.92;margin-top:2px;">目標最高賺 +$${fmt(f.maxP, 0)}</div>
+          <div style="font-size:12px;opacity:.92;font-weight:700;">${skyTitle}</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">$${fmt(activeTotal, 0)}</div>
+          <div style="font-size:12px;opacity:.92;margin-top:2px;">${skySub}</div>
         </div>
         <div class="kpi-tile kpi-sakura">
-          <div style="font-size:12px;opacity:.92;font-weight:700;">📈 ${yr.zh}回測表現</div>
-          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">${fmtSignedPct(portRet, 1)}</div>
-          <div style="font-size:12px;opacity:.92;margin-top:2px;">${spyCmp}標普 ${fmtSignedPct(spyRet, 1)} 基準</div>
+          <div style="font-size:12px;opacity:.92;font-weight:700;">🏆 ${f.preset.label} ${yr.zh}</div>
+          <div class="mono" style="font-size:26px;font-weight:900;margin-top:4px;">${fmtSignedPct(dispRet, 1)}</div>
+          <div class="mono" style="font-size:12px;opacity:.92;margin-top:2px;">Sharpe ${fmt(dispSh, 2)} · DD ${fmt(dispDd, 1)}%</div>
         </div>`;
 
-      document.getElementById("targetPortSub").textContent =
-        `總本金 $${fmt(f.userCap, 0)}：現金 ${fmt(f.cashPct, 1)}% ＋ 期權 ${fmt((f.used / f.userCap) * 100, 1)}%`;
-
-      const grid = document.getElementById("todayPicksGrid");
-      grid.innerHTML = "";
-      f.fitted.forEach(a => {
-        const isBull = a.payoff_type === "DEBIT_BULL";
-        const card = document.createElement("div");
-        card.className = "pick-card";
-        const rateWarn = a.rate_sensitive && (REGIME.rate_regime === "RATE_SHOCK_UP" || REGIME.rate_regime === "RATE_ELEVATED" || REGIME.fomc_window);
-        card.innerHTML = `
-          <div style="display:flex;align-items:center;gap:11px;">
-            <img class="avatar-ring" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="${isBull ? '多頭' : '防禦'}" />
-            <div style="flex:1;min-width:0;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
-                <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
-                <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
-                <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.5')}</span>
-                ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
+      // Track A: Stock Sleeve
+      const stkCard = document.getElementById("stockTrackCard");
+      const stkGrid = document.getElementById("stockPicksGrid");
+      const stkAllBtn = document.getElementById("trackAllStockBtn");
+      if (f.preset.stockPct <= 0) {
+        stkCard.classList.add("hidden");
+      } else {
+        stkCard.classList.remove("hidden");
+        const blkList = (STOCK_SLEEVE && STOCK_SLEEVE.blocked_rate_shock) || [];
+        const blkNote = blkList.length ? ` · 已因債息急升擋截 ${blkList.join("/")}` : "";
+        document.getElementById("stockTrackSub").textContent =
+          `預算 $${fmt(f.stockBudget, 0)} (${Math.round(f.preset.stockPct * 100)}%) · ${f.stkFitted.length} 隻分散強勢股 · 24日輪動檢視 ${STOCK_SLEEVE.exit_review_date || '—'}${blkNote}`;
+        stkAllBtn.classList.toggle("hidden", f.stkFitted.length === 0);
+        stkGrid.innerHTML = "";
+        if (!f.stkFitted.length) {
+          stkGrid.innerHTML = `<div class="pick-card" style="background:var(--surface-soft);font-size:12px;color:var(--ink-muted);">今日未有合資格強勢領漲正股，資金保留喺美債現金池～</div>`;
+        } else {
+          f.stkFitted.forEach(s => {
+            const card = document.createElement("div");
+            card.className = "pick-card";
+            card.innerHTML = `
+              <div style="display:flex;align-items:center;gap:10px;">
+                <img class="avatar-ring" style="width:46px;height:46px;" src="${IMGS.bull_guide}" alt="正股多頭" />
+                <div style="flex:1;min-width:0;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="badge badge-bull">📈 碎股多頭</span>
+                    <b class="mono" style="font-size:17px;">${escHtml(s.symbol)}</b>
+                    <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(s.spot)} · P${fmt(s.alpha_percentile, 0)} · RS${s.rs_rating}</span>
+                  </div>
+                  <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s.sector || '')} · 距 MA50 ${fmtSignedPct(s.pct_ma50, 1)} · 零 Theta</div>
+                </div>
+                <button class="pill-btn stk-chart-btn" title="睇圖表">📈</button>
+                <button class="grad-btn track-stk-btn" style="padding:6px 11px;font-size:12px;">＋記正股</button>
               </div>
-              <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
-            </div>
-            <button class="grad-btn track-btn" style="padding:7px 13px;font-size:12px;">＋記倉</button>
-          </div>
-          <div class="grid-4" style="font-size:12px;">
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">成本(最多蝕)</div><div class="mono" style="font-weight:800;font-size:14px;">$${fmt(a.debit_usd * a.effQty, 0)}</div></div>
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">最高賺 (${fmt(a.reward_risk_ratio, 2)}x)</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--mint);">+$${fmt(a.max_profit_usd * a.effQty, 0)}</div></div>
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🎯 GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
-            <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🛑 止蝕 (收市確認)</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">正股 $${a.stock_sl ? fmt(a.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權-40% $${a.gtc_sl_sh ?? '—'}</div></div>
-          </div>`;
-        card.querySelector(".track-btn").addEventListener("click", () => {
-          addTrackedPosition({
-            symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
-            long_strike: a.long_strike, short_strike: a.short_strike, opt_type: a.opt_type,
-            qty: a.effQty, entry_debit_sh: a.entry_debit_sh, gtc_tp_sh: a.gtc_tp_sh,
-            gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot
+              <div class="grid-4" style="font-size:11px;">
+                <div class="stat-mini"><div style="color:var(--ink-muted);">建議投入</div><div class="mono" style="font-weight:800;font-size:13px;">$${fmt(s.allocUsd, 0)}</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">參考碎股數</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--accent);">${fmt(s.allocShares, 3)} 股</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 收市止蝕</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">$${fmt(s.stock_sl)} (${fmt(s.sl_pct, 1)}%)</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">⏰ 24日換股</div><div class="mono" style="font-weight:800;font-size:12px;">${(s.exit_review_date || '').slice(5)}</div></div>
+              </div>`;
+            card.querySelector(".stk-chart-btn").addEventListener("click", () => openStockChart(s.symbol));
+            card.querySelector(".track-stk-btn").addEventListener("click", () => {
+              addStockPosition({
+                symbol: s.symbol, shares: s.allocShares, entry_price: s.spot,
+                cost_usd: s.allocUsd, stock_sl: s.stock_sl, exit_review_date: s.exit_review_date,
+              });
+            });
+            stkGrid.appendChild(card);
           });
-        });
-        grid.appendChild(card);
-      });
+        }
+      }
 
-      if (f.fitted.length < 2) {
-        const calm = document.createElement("div");
-        calm.className = "pick-card";
-        calm.style.background = "var(--surface-soft)";
-        calm.style.justifyContent = "center";
-        calm.innerHTML = `
-          <div style="display:flex;align-items:center;gap:12px;">
-            <img class="avatar-ring" src="${IMGS.balance_guide}" alt="小雅" />
-            <div>
-              <div style="font-weight:900;font-size:14px;color:var(--accent);">小雅話你知：寧缺勿濫～</div>
-              <div style="font-size:12px;color:var(--ink-muted);line-height:1.5;margin-top:3px;">
-                其餘 <b>$${fmt(f.cashUsd, 0)} (${fmt(f.cashPct, 1)}%)</b> 安心放喺現金池收息，唔好為咗買而硬開唔夠靚嘅單！
+      // Track B: Option Debit Spreads
+      const optCard = document.getElementById("optTrackCard");
+      const optAllBtn = document.getElementById("trackAllOptBtn");
+      const grid = document.getElementById("todayPicksGrid");
+      if (f.preset.optPct <= 0) {
+        optCard.classList.add("hidden");
+      } else {
+        optCard.classList.remove("hidden");
+        optAllBtn.classList.toggle("hidden", f.fitted.length === 0);
+        document.getElementById("targetPortSub").textContent =
+          `期權預算上限 $${fmt(f.optBudget, 0)} (${Math.round(f.preset.optPct * 100)}%) · 已配 $${fmt(f.usedOpt, 0)} · 未動用留美債現金收息`;
+
+        grid.innerHTML = "";
+        f.fitted.forEach(a => {
+          const isBull = a.payoff_type === "DEBIT_BULL";
+          const card = document.createElement("div");
+          card.className = "pick-card";
+          const rateWarn = a.rate_sensitive && (REGIME.rate_regime === "RATE_SHOCK_UP" || REGIME.rate_regime === "RATE_ELEVATED" || REGIME.fomc_window);
+          card.innerHTML = `
+            <div style="display:flex;align-items:center;gap:11px;">
+              <img class="avatar-ring" src="${isBull ? IMGS.bull_guide : IMGS.bear_guide}" alt="${isBull ? '多頭' : '防禦'}" />
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
+                  <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
+                  <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
+                  <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.5')}</span>
+                  ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
+                </div>
+                <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
               </div>
+              <button class="grad-btn track-btn" style="padding:7px 13px;font-size:12px;">＋記倉</button>
             </div>
-          </div>`;
-        grid.appendChild(calm);
+            <div class="grid-4" style="font-size:12px;">
+              <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">成本(最多蝕)</div><div class="mono" style="font-weight:800;font-size:14px;">$${fmt(a.debit_usd * a.effQty, 0)}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">最高賺 (${fmt(a.reward_risk_ratio, 2)}x)</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--mint);">+$${fmt(a.max_profit_usd * a.effQty, 0)}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🎯 GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🛑 止蝕 (收市確認)</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">正股 $${a.stock_sl ? fmt(a.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權-40% $${a.gtc_sl_sh ?? '—'}</div></div>
+            </div>`;
+          card.querySelector(".track-btn").addEventListener("click", () => {
+            addTrackedPosition({
+              symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
+              long_strike: a.long_strike, short_strike: a.short_strike, opt_type: a.opt_type,
+              qty: a.effQty, entry_debit_sh: a.entry_debit_sh, gtc_tp_sh: a.gtc_tp_sh,
+              gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot
+            });
+          });
+          grid.appendChild(card);
+        });
+
+        if (f.fitted.length < 2) {
+          const calm = document.createElement("div");
+          calm.className = "pick-card";
+          calm.style.background = "var(--surface-soft)";
+          calm.style.justifyContent = "center";
+          calm.innerHTML = `
+            <div style="display:flex;align-items:center;gap:12px;">
+              <img class="avatar-ring" src="${IMGS.balance_guide}" alt="小雅" />
+              <div>
+                <div style="font-weight:900;font-size:14px;color:var(--accent);">小雅話你知：期權寧缺勿濫～</div>
+                <div style="font-size:12px;color:var(--ink-muted);line-height:1.5;margin-top:3px;">
+                  未動用期權預算（連同底盤共 <b>$${fmt(f.cashUsd, 0)} / ${fmt(f.cashPct, 1)}%</b>）穩放美債池收息；${allocMode === "dual" ? '正股碎股軌道已幫你自動接力領漲！' : '可按頂部「⚡ 雙軌 50/25/25」改用零 Theta 正股碎股～'}
+                </div>
+              </div>
+            </div>`;
+          grid.appendChild(calm);
+        }
       }
     }
-    document.getElementById("portCapInput").addEventListener("input", renderToday);
+    document.querySelectorAll(".mode-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        allocMode = btn.dataset.mode;
+        try { localStorage.setItem(ALLOC_MODE_KEY, allocMode); } catch (e) {}
+        renderToday();
+      });
+    });
+    document.getElementById("trackAllStockBtn").addEventListener("click", () => {
+      const f = computeFittedBasket();
+      f.stkFitted.forEach(s => {
+        addStockPosition({
+          symbol: s.symbol, shares: s.allocShares, entry_price: s.spot,
+          cost_usd: s.allocUsd, stock_sl: s.stock_sl, exit_review_date: s.exit_review_date,
+        });
+      });
+      document.getElementById("positionsCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    document.getElementById("trackAllOptBtn").addEventListener("click", () => {
+      const f = computeFittedBasket();
+      f.fitted.forEach(a => {
+        addTrackedPosition({
+          symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
+          long_strike: a.long_strike, short_strike: a.short_strike, opt_type: a.opt_type,
+          qty: a.effQty, entry_debit_sh: a.entry_debit_sh, gtc_tp_sh: a.gtc_tp_sh,
+          gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot
+        });
+      });
+      document.getElementById("positionsCard").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    try {
+      const savedCap = localStorage.getItem(ALLOC_CAP_KEY);
+      if (savedCap && Number(savedCap) >= 1000) document.getElementById("portCapInput").value = savedCap;
+    } catch (e) {}
+    document.getElementById("portCapInput").addEventListener("input", () => {
+      try { localStorage.setItem(ALLOC_CAP_KEY, String(document.getElementById("portCapInput").value || 8000)); } catch (e) {}
+      renderToday();
+    });
 
     function renderExplore() {
       const q = document.getElementById("optSearchInput").value.trim().toLowerCase();
@@ -1092,7 +1366,7 @@
       }
 
       const sc = pf.structure_comparison || {};
-      const scRows = [sc.barbell_spread, sc.stock_swing_75, sc.stock_swing_50, sc.single_leg_call].filter(Boolean);
+      const scRows = [sc.dual_track_50_25_25, sc.stock_swing_75, sc.barbell_spread, sc.stock_swing_50, sc.single_leg_call].filter(Boolean);
       const scEl = document.getElementById("structComparePanel");
       if (scEl) {
         scEl.innerHTML = scRows.length

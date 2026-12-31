@@ -19,7 +19,7 @@ import argparse
 import json
 import math
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1133,7 +1133,7 @@ def run_walkforward_barbell_backtest(
         "不參與上市前橫截面評分。歷史無風險利率優先採用 ^IRX 13 週美債實績。"
     )
 
-    # 5) Honest Structure Comparison (v5.5): Barbell Spread vs Direct Fractional Stock Swing vs Naked Single-Leg Call (VRP 1.20/1.12)
+    # 5) Honest Structure Comparison (v5.5): Dual-Track 50/25/25 vs Barbell Spread vs Direct Fractional Stock Swing vs Naked Single-Leg Call (VRP 1.20/1.12)
     def _sim_alt_ensemble(mode: str, budget_frac: float, ticket_pct: float, max_pos: int, hold_days: float = 24.0) -> dict[str, Any]:
         alt_cohs = []
         block_rs = bool(pf_cfg.get("block_rate_sensitive_bull_on_shock", True))
@@ -1244,9 +1244,31 @@ def run_walkforward_barbell_backtest(
             "cagr_pct": round((((float(ae.iloc[-1]) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0, 2),
             "max_dd_pct": round(float(((ae - ae.cummax()) / ae.cummax()).min()) * 100.0, 2),
             "sharpe": round(float((aex.mean() / max(float(aex.std()), 1e-8)) * math.sqrt(252.0)), 2),
+            "eq_series": ae,
         }
 
+    st_50 = _sim_alt_ensemble("stock", 0.50, 0.083, 6, 24.0)
+    st_75 = _sim_alt_ensemble("stock", 0.75, 0.125, 6, 24.0)
+    sl_call = _sim_alt_ensemble("single_call", 0.25, 0.125, 2)
+
+    # Exact Dual-Track 50/25/25 combination sharing the single T-Bill cash base (zero double-counted interest!)
+    r_st50 = st_50["eq_series"].pct_change().fillna(0.0)
+    r_barbell = p_eq.pct_change().fillna(0.0)
+    r_rf_d = (uni["rf_series"].iloc[uni["start_idx"] :] / 252.0).reindex(r_st50.index).fillna(rf_daily)
+    r_dual = r_st50 + (r_barbell - r_rf_d)
+    eq_dual = initial_capital * (1.0 + r_dual).cumprod()
+    eq_dual.iloc[0] = initial_capital
+    dr_ex = eq_dual.pct_change().dropna() - rf_daily_s.reindex(eq_dual.index[1:]).fillna(rf_daily)
+    dual_stats = {
+        "label_zh": "⚡ 雙軌 50%正股 + 25%價差 + 25%美債",
+        "total_return_pct": round(((float(eq_dual.iloc[-1]) / initial_capital) - 1.0) * 100.0, 2),
+        "cagr_pct": round((((float(eq_dual.iloc[-1]) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0, 2),
+        "max_dd_pct": round(float(((eq_dual - eq_dual.cummax()) / eq_dual.cummax()).min()) * 100.0, 2),
+        "sharpe": round(float((dr_ex.mean() / max(float(dr_ex.std()), 1e-8)) * math.sqrt(252.0)), 2),
+    }
+
     structure_comparison = {
+        "dual_track_50_25_25": dual_stats,
         "barbell_spread": {
             "label_zh": "2腿借方價差 (v5.5 槓鈴)",
             "total_return_pct": round(p_tot, 2),
@@ -1256,15 +1278,15 @@ def run_walkforward_barbell_backtest(
         },
         "single_leg_call": {
             "label_zh": "單腿 ATM Call (VRP 1.20/1.12)",
-            **_sim_alt_ensemble("single_call", 0.25, 0.125, 2),
+            **{k: v for k, v in sl_call.items() if k != "eq_series"},
         },
         "stock_swing_50": {
             "label_zh": "正股碎股 50% + 美債 50% (24日輪動)",
-            **_sim_alt_ensemble("stock", 0.50, 0.083, 6, 24.0),
+            **{k: v for k, v in st_50.items() if k != "eq_series"},
         },
         "stock_swing_75": {
             "label_zh": "正股碎股 75% + 美債 25% (24日輪動)",
-            **_sim_alt_ensemble("stock", 0.75, 0.125, 6, 24.0),
+            **{k: v for k, v in st_75.items() if k != "eq_series"},
         },
     }
 
@@ -1511,6 +1533,119 @@ def build_live_barbell_portfolio(
     }
 
 
+def build_live_stock_sleeve(
+    storage: QuantStorage,
+    settings: dict[str, Any],
+    run_date: str,
+    max_positions: int = 6,
+    max_sector: int = 2,
+    max_corr: float = 0.78,
+    hold_days: int = 24,
+) -> dict[str, Any]:
+    """Selects diversified fractional-stock BULL_ALPHA leaders (zero Theta, zero option spread) for Dual-Track 50/25/25 & Stock 75/0/25 modes."""
+    pf_cfg = settings.get("portfolio", {})
+    ref_cap = float(pf_cfg.get("reference_capital_usd", 8000.0))
+    sleeve_budget_50 = round(ref_cap * 0.50, 2)
+    block_rate_sens = bool(pf_cfg.get("block_rate_sensitive_bull_on_shock", True))
+
+    regime = evaluate_live_macro_regime(storage)
+    rate_regime = str(regime.get("rate_regime", "RATE_STABLE"))
+
+    sc_path = resolve_path(settings, "screening_dir") / f"screening_full_{run_date}.csv"
+    if not sc_path.exists():
+        return {"hold_days": hold_days, "exit_review_date": "", "rate_regime": rate_regime, "blocked_rate_shock": [], "count": 0, "allocations": []}
+
+    sc_df = pd.read_csv(sc_path)
+    if sc_df.empty or "inst_action" not in sc_df.columns:
+        return {"hold_days": hold_days, "exit_review_date": "", "rate_regime": rate_regime, "blocked_rate_shock": [], "count": 0, "allocations": []}
+
+    bulls = sc_df[sc_df["inst_action"].astype(str) == "BULL_ALPHA"].copy()
+    bulls = bulls.sort_values(["alpha_percentile", "rs_rating"], ascending=[False, False])
+
+    ret_cols: dict[str, pd.Series] = {}
+    for sym in bulls["symbol"].astype(str).tolist():
+        odf = storage.get_ohlcv(sym)
+        if not odf.empty:
+            w = odf.sort_values("trade_date").tail(75).copy()
+            w["td"] = pd.to_datetime(w["trade_date"]).dt.strftime("%Y-%m-%d")
+            ret_cols[sym] = w.drop_duplicates("td", keep="last").set_index("td")["close"].astype(float).pct_change()
+    corr_mat = pd.DataFrame(ret_cols).dropna(how="all").fillna(0.0).tail(60).corr() if ret_cols else pd.DataFrame()
+
+    try:
+        review_dt = (datetime.strptime(run_date[:10], "%Y-%m-%d") + timedelta(days=hold_days)).strftime("%Y-%m-%d")
+    except ValueError:
+        review_dt = run_date
+
+    chosen: list[dict[str, Any]] = []
+    blocked_rate: list[str] = []
+    sec_counts: dict[str, int] = {}
+
+    for _, row in bulls.iterrows():
+        if len(chosen) >= max_positions:
+            break
+        sym = str(row["symbol"])
+        sec = str(row.get("sector") or "Other")
+        is_rs = (sym.upper() in RATE_SENSITIVE_SYMBOLS) or (sec in RATE_SENSITIVE_SECTORS)
+        if block_rate_sens and rate_regime == "RATE_SHOCK_UP" and is_rs:
+            blocked_rate.append(sym)
+            continue
+        if sec_counts.get(sec, 0) >= max_sector:
+            continue
+        if not corr_mat.empty and sym in corr_mat.index:
+            too_corr = any(
+                (prev["symbol"] in corr_mat.columns and pd.notna(corr_mat.loc[sym, prev["symbol"]]) and float(corr_mat.loc[sym, prev["symbol"]]) > max_corr)
+                for prev in chosen
+            )
+            if too_corr:
+                continue
+
+        spot = float(row.get("close") or 0.0)
+        if spot <= 0:
+            continue
+        ma50 = float(row["ma50"]) if pd.notna(row.get("ma50")) else None
+        ma200 = float(row["ma200"]) if pd.notna(row.get("ma200")) else None
+        sl_cands = [x for x in (ma200, spot * 0.93) if x is not None and 0 < x < spot * 0.995]
+        stock_sl = round(max(sl_cands), 2) if sl_cands else round(spot * 0.94, 2)
+        sl_pct = round(((stock_sl - spot) / spot) * 100.0, 1)
+
+        chosen.append({
+            "symbol": sym,
+            "name": str(row.get("name") or sym),
+            "sector": sec,
+            "spot": round(spot, 2),
+            "ma50": round(ma50, 2) if ma50 is not None else None,
+            "ma200": round(ma200, 2) if ma200 is not None else None,
+            "pct_ma50": round(float(row.get("pct_above_ma50") or 0.0), 2),
+            "alpha_percentile": round(float(row.get("alpha_percentile") or 50.0), 1),
+            "rs_rating": int(round(float(row.get("rs_rating") or 50))),
+            "rsi14": round(float(row.get("rsi14") or 50.0), 1),
+            "stock_sl": stock_sl,
+            "sl_pct": sl_pct,
+            "hold_days": hold_days,
+            "exit_review_date": review_dt,
+            "rate_sensitive": is_rs,
+        })
+        sec_counts[sec] = sec_counts.get(sec, 0) + 1
+
+    n_pick = len(chosen)
+    if n_pick > 0:
+        w_sleeve = round(100.0 / n_pick, 2)
+        ticket_50 = round(sleeve_budget_50 / n_pick, 2)
+        for item in chosen:
+            item["weight_in_sleeve_pct"] = w_sleeve
+            item["target_usd_dual50"] = ticket_50
+            item["est_shares_dual50"] = round(ticket_50 / item["spot"], 4)
+
+    return {
+        "hold_days": hold_days,
+        "exit_review_date": review_dt,
+        "rate_regime": rate_regime,
+        "blocked_rate_shock": blocked_rate,
+        "count": n_pick,
+        "allocations": chosen,
+    }
+
+
 def run_batch_backtest(
     settings: dict[str, Any],
     symbols: list[str],
@@ -1539,6 +1674,7 @@ def run_batch_backtest(
     watchlist = load_watchlist(settings, markets=["US"])
     portfolio_summary = run_walkforward_barbell_backtest(storage, watchlist, settings)
     target_portfolio = build_live_barbell_portfolio(storage, settings, date_str)
+    stock_sleeve = build_live_stock_sleeve(storage, settings, date_str)
 
     flat_rows = [{k: v for k, v in r.items() if k != "details"} for r in results]
     csv_path = out_dir / f"backtest_{date_str}.csv"
@@ -1547,11 +1683,12 @@ def run_batch_backtest(
 
     payload = {
         "run_date": date_str,
-        "model_version": str(settings["backtest"].get("strategy_version", "v5.2_barbell_multiphase_debit")),
+        "model_version": str(settings["backtest"].get("strategy_version", "v5.5_barbell_multiphase_debit")),
         "count": len(results),
         "errors": errors,
         "portfolio_summary": portfolio_summary,
         "target_portfolio": target_portfolio,
+        "stock_sleeve": stock_sleeve,
         "results": results,
     }
     atomic_write_json(json_path, payload)

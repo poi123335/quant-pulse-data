@@ -19,6 +19,7 @@ from src.backtest.engine import (
     _construct_synthetic_debit_ticket,
     _prepare_barbell_universe,
     build_live_barbell_portfolio,
+    build_live_stock_sleeve,
     run_batch_backtest,
     run_walkforward_barbell_backtest,
 )
@@ -346,8 +347,12 @@ def verify_pipeline_e2e_v52() -> None:
         assert "$9,792" not in html_txt and "9,792" not in html_txt
         assert "tab-history" in html_txt
         assert "structComparePanel" in html_txt
+        assert "allocModeBar" in html_txt
+        assert "quantpulse_v5_stock_positions" in html_txt
+        assert "stockPicksGrid" in html_txt
+        assert "trackAllStockBtn" in html_txt
         assert "macroRateBanner" in html_txt
-        assert "quantpulse_positions_" in html_txt
+        assert "quantpulse_dual_positions_" in html_txt
         assert "tab-chart" in html_txt
         latest_json = json.loads((Path(settings["paths"]["reports_dir"]) / "dashboard_data_latest.json").read_text(encoding="utf-8"))
         assert "LEAD1" in latest_json.get("charts", {}), "Integrated charts payload missing LEAD1"
@@ -737,6 +742,47 @@ def verify_v55_tightening_and_rate_guard() -> None:
     print("[PASS] v5.5 strict <=6.0% spread, EV>=0 & RATE_SHOCK_UP HD Bull guard verified.")
 
 
+def verify_dual_track_sleeve() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tp = Path(tmp)
+        s = json.loads(json.dumps(load_settings()))
+        s["_project_root"] = str(tp)
+        s["paths"]["db_path"] = str(tp / "data" / "quant_data.db")
+        s["paths"]["csv_dir"] = str(tp / "data" / "csv")
+        s["paths"]["screening_dir"] = str(tp / "data" / "screening")
+        st = QuantStorage(s["paths"]["db_path"], s["paths"]["csv_dir"])
+        # Force RATE_SHOCK_UP (+12bps 1d)
+        spy = _make_series(260, 500.0, 0.0005, 0.01, 50_000_000, seed=11, end_date="2026-12-31")
+        st.upsert_ohlcv("SPY", "US", spy, source="test")
+        tnx_vals = [4.90] * 18 + [5.06, 5.18]
+        st.upsert_ohlcv(
+            "TNX", "BENCHMARK",
+            pd.DataFrame({
+                "trade_date": spy["trade_date"].tail(20).tolist(),
+                "open": tnx_vals, "high": tnx_vals, "low": tnx_vals, "close": tnx_vals,
+                "volume": 0.0, "turnover": 0.0,
+            }),
+            source="test",
+        )
+        sc_dir = Path(s["paths"]["screening_dir"])
+        sc_dir.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([
+            {"symbol": "MA", "name": "Mastercard", "sector": "Financials", "close": 670.0, "ma50": 650.0, "ma200": 560.0, "pct_above_ma50": 3.0, "alpha_percentile": 99.0, "rs_rating": 95, "rsi14": 58.0, "inst_action": "BULL_ALPHA"},
+            {"symbol": "V", "name": "Visa", "sector": "Financials", "close": 440.0, "ma50": 420.0, "ma200": 360.0, "pct_above_ma50": 4.7, "alpha_percentile": 97.0, "rs_rating": 92, "rsi14": 59.0, "inst_action": "BULL_ALPHA"},
+            {"symbol": "JPM", "name": "JPMorgan", "sector": "Financials", "close": 250.0, "ma50": 240.0, "ma200": 210.0, "pct_above_ma50": 4.1, "alpha_percentile": 95.0, "rs_rating": 88, "rsi14": 55.0, "inst_action": "BULL_ALPHA"},
+            {"symbol": "AMZN", "name": "Amazon", "sector": "Consumer Discretionary", "close": 269.0, "ma50": 258.0, "ma200": 252.0, "pct_above_ma50": 4.2, "alpha_percentile": 94.0, "rs_rating": 72, "rsi14": 56.0, "inst_action": "BULL_ALPHA"},
+            {"symbol": "KO", "name": "Coca-Cola", "sector": "Consumer Staples", "close": 94.0, "ma50": 95.0, "ma200": 85.0, "pct_above_ma50": -1.0, "alpha_percentile": 93.0, "rs_rating": 74, "rsi14": 48.0, "inst_action": "BULL_ALPHA"},
+        ]).to_csv(sc_dir / "screening_full_2026-12-31.csv", index=False)
+
+        sleeve = build_live_stock_sleeve(st, s, "2026-12-31")
+        syms = [a["symbol"] for a in sleeve["allocations"]]
+        assert "AMZN" in sleeve["blocked_rate_shock"] and "AMZN" not in syms, sleeve
+        assert "JPM" not in syms, f"Sector cap=2 violated: {syms}"
+        assert set(syms) == {"MA", "V", "KO"}, sleeve
+        assert all(a["stock_sl"] < a["spot"] and a["est_shares_dual50"] > 0 for a in sleeve["allocations"])
+    print("[PASS] Dual-track live stock sleeve (RATE_SHOCK_UP block, sector cap=2, fractional shares & SL) verified.")
+
+
 if __name__ == "__main__":
     verify_resilience_utilities()
     verify_workflow_syntax()
@@ -748,4 +794,5 @@ if __name__ == "__main__":
     verify_p0_market_calendar_and_tier1_unlock()
     verify_v54_hd_sl_fomc_history()
     verify_v55_tightening_and_rate_guard()
-    print("ALL V5.5 VERIFICATION CHECKS PASSED.")
+    verify_dual_track_sleeve()
+    print("ALL V5.5 DUAL-TRACK VERIFICATION CHECKS PASSED.")
