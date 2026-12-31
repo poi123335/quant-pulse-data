@@ -1,4 +1,4 @@
-name: US Barbell Convexity Desk v5.2 Sync
+name: US Barbell & Dual-Track Desk v5.6 Sync
 
 on:
   schedule:
@@ -64,17 +64,25 @@ jobs:
         if: steps.tz_check.outputs.run == 'true'
         run: python src/dashboard/build_dashboard.py --date ${{ steps.tz_check.outputs.run_date }}
 
-      - name: Commit & Push Lightweight Live JSON/HTML for QuantPulse Android App
+      - name: Commit & Push Lightweight Live JSON/HTML for QuantPulse Android App (Conflict-Free)
         if: steps.tz_check.outputs.run == 'true'
         run: |
-          verify_monotonic() {
+          mkdir -p /tmp/qp_new
+          cp reports/dashboard_data_latest.json /tmp/qp_new/dashboard_data_latest.json
+          cp reports/dashboard_latest.html /tmp/qp_new/dashboard_latest.html
+          cp reports/recommendation_history.json /tmp/qp_new/recommendation_history.json
+
+          sync_and_verify() {
             git fetch origin main
-            rm -f /tmp/origin_dashboard.json
+            rm -f /tmp/origin_dashboard.json /tmp/origin_history.json
             if git cat-file -e origin/main:reports/dashboard_data_latest.json 2>/dev/null; then
               git show origin/main:reports/dashboard_data_latest.json > /tmp/origin_dashboard.json
             fi
+            if git cat-file -e origin/main:reports/recommendation_history.json 2>/dev/null; then
+              git show origin/main:reports/recommendation_history.json > /tmp/origin_history.json
+            fi
             set +e
-            python src/utils/market_calendar.py --check-monotonic /tmp/origin_dashboard.json reports/dashboard_data_latest.json
+            python src/utils/market_calendar.py --check-monotonic /tmp/origin_dashboard.json /tmp/qp_new/dashboard_data_latest.json
             MONOTONIC_RC=$?
             set -e
             if [ "$MONOTONIC_RC" -eq 2 ]; then
@@ -84,23 +92,32 @@ jobs:
               echo "ERROR: monotonic freshness check failed unexpectedly (exit $MONOTONIC_RC)." >&2
               exit "$MONOTONIC_RC"
             fi
-          }
 
-          verify_monotonic
-          PRE_REMOTE=$(git rev-parse origin/main)
+            # Fast-forward clean working tree directly onto origin/main (zero single-line JSON rebase conflicts!)
+            git reset --hard origin/main
+            cp /tmp/qp_new/dashboard_data_latest.json reports/dashboard_data_latest.json
+            cp /tmp/qp_new/dashboard_latest.html reports/dashboard_latest.html
+            if [ -f /tmp/origin_history.json ]; then
+              python src/utils/history_tracker.py --merge-history /tmp/origin_history.json /tmp/qp_new/recommendation_history.json reports/recommendation_history.json
+            else
+              cp /tmp/qp_new/recommendation_history.json reports/recommendation_history.json
+            fi
+          }
 
           git config user.name "QuantPulse-v5-Bot"
           git config user.email "quantpulse-bot@users.noreply.github.com"
-          git add reports/dashboard_data_latest.json reports/dashboard_latest.html reports/recommendation_history.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(v5-cloud): automated Barbell Debit Spread sync (${{ steps.tz_check.outputs.run_date }})"
-            git pull --rebase --autostash origin main
-            POST_REMOTE=$(git rev-parse origin/main)
-            if [ "$PRE_REMOTE" != "$POST_REMOTE" ]; then
-              echo "Remote origin/main advanced ($PRE_REMOTE -> $POST_REMOTE); re-verifying monotonic freshness..."
-              verify_monotonic
+
+          for ATTEMPT in 1 2; do
+            sync_and_verify
+            git add reports/dashboard_data_latest.json reports/dashboard_latest.html reports/recommendation_history.json
+            if git diff --cached --quiet; then
+              echo "No changes in reports/*."
+              break
             fi
-            git push origin main
-          else
-            echo "No changes in dashboard_data_latest.json."
-          fi
+            git commit -m "chore(v5.6-cloud): automated Dual-Track & Barbell sync (${{ steps.tz_check.outputs.run_date }})"
+            if git push origin main; then
+              echo "Pushed cleanly on attempt $ATTEMPT."
+              break
+            fi
+            echo "origin/main advanced concurrently; retrying conflict-free reset & merge..."
+          done

@@ -342,15 +342,19 @@ def verify_pipeline_e2e_v52() -> None:
         # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings + integrated charts
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
-        assert "v5.5" in html_txt
+        assert "v5.6" in html_txt
         assert "220 筆雙向價差勝率" not in html_txt
         assert "$9,792" not in html_txt and "9,792" not in html_txt
         assert "tab-history" in html_txt
+        assert "histStatsGrid" in html_txt
         assert "structComparePanel" in html_txt
         assert "allocModeBar" in html_txt
         assert "quantpulse_v5_stock_positions" in html_txt
         assert "stockPicksGrid" in html_txt
         assert "trackAllStockBtn" in html_txt
+        assert "syncTrackedPositions" in html_txt
+        assert "bsVerticalJs" in html_txt
+        assert "ed-pos-btn" in html_txt
         assert "macroRateBanner" in html_txt
         assert "quantpulse_dual_positions_" in html_txt
         assert "tab-chart" in html_txt
@@ -743,6 +747,8 @@ def verify_v55_tightening_and_rate_guard() -> None:
 
 
 def verify_dual_track_sleeve() -> None:
+    from src.utils.history_tracker import compute_history_stats, merge_history_files, update_recommendation_history
+
     with tempfile.TemporaryDirectory() as tmp:
         tp = Path(tmp)
         s = json.loads(json.dumps(load_settings()))
@@ -751,7 +757,7 @@ def verify_dual_track_sleeve() -> None:
         s["paths"]["csv_dir"] = str(tp / "data" / "csv")
         s["paths"]["screening_dir"] = str(tp / "data" / "screening")
         st = QuantStorage(s["paths"]["db_path"], s["paths"]["csv_dir"])
-        # Force RATE_SHOCK_UP (+12bps 1d)
+        # Force RATE_SHOCK_UP (+12bps 1d) in normal NEUTRAL/RISK_ON regime
         spy = _make_series(260, 500.0, 0.0005, 0.01, 50_000_000, seed=11, end_date="2026-12-31")
         st.upsert_ohlcv("SPY", "US", spy, source="test")
         tnx_vals = [4.90] * 18 + [5.06, 5.18]
@@ -767,20 +773,57 @@ def verify_dual_track_sleeve() -> None:
         sc_dir = Path(s["paths"]["screening_dir"])
         sc_dir.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([
-            {"symbol": "MA", "name": "Mastercard", "sector": "Financials", "close": 670.0, "ma50": 650.0, "ma200": 560.0, "pct_above_ma50": 3.0, "alpha_percentile": 99.0, "rs_rating": 95, "rsi14": 58.0, "inst_action": "BULL_ALPHA"},
-            {"symbol": "V", "name": "Visa", "sector": "Financials", "close": 440.0, "ma50": 420.0, "ma200": 360.0, "pct_above_ma50": 4.7, "alpha_percentile": 97.0, "rs_rating": 92, "rsi14": 59.0, "inst_action": "BULL_ALPHA"},
-            {"symbol": "JPM", "name": "JPMorgan", "sector": "Financials", "close": 250.0, "ma50": 240.0, "ma200": 210.0, "pct_above_ma50": 4.1, "alpha_percentile": 95.0, "rs_rating": 88, "rsi14": 55.0, "inst_action": "BULL_ALPHA"},
-            {"symbol": "AMZN", "name": "Amazon", "sector": "Consumer Discretionary", "close": 269.0, "ma50": 258.0, "ma200": 252.0, "pct_above_ma50": 4.2, "alpha_percentile": 94.0, "rs_rating": 72, "rsi14": 56.0, "inst_action": "BULL_ALPHA"},
-            {"symbol": "KO", "name": "Coca-Cola", "sector": "Consumer Staples", "close": 94.0, "ma50": 95.0, "ma200": 85.0, "pct_above_ma50": -1.0, "alpha_percentile": 93.0, "rs_rating": 74, "rsi14": 48.0, "inst_action": "BULL_ALPHA"},
+            {"symbol": "MA", "name": "Mastercard", "sector": "Financials", "close": 670.0, "ma50": 650.0, "ma200": 560.0, "pct_above_ma50": 3.0, "alpha_percentile": 99.0, "rs_rating": 95, "rsi14": 58.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 40, "next_earnings_date": "2027-02-09"},
+            {"symbol": "V", "name": "Visa", "sector": "Financials", "close": 440.0, "ma50": 420.0, "ma200": 360.0, "pct_above_ma50": 4.7, "alpha_percentile": 97.0, "rs_rating": 92, "rsi14": 59.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 38, "next_earnings_date": "2027-02-07"},
+            {"symbol": "JPM", "name": "JPMorgan", "sector": "Financials", "close": 250.0, "ma50": 240.0, "ma200": 210.0, "pct_above_ma50": 4.1, "alpha_percentile": 95.0, "rs_rating": 88, "rsi14": 55.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
+            {"symbol": "AMZN", "name": "Amazon", "sector": "Consumer Discretionary", "close": 269.0, "ma50": 258.0, "ma200": 252.0, "pct_above_ma50": 4.2, "alpha_percentile": 94.0, "rs_rating": 72, "rsi14": 56.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 35, "next_earnings_date": "2027-02-04"},
+            {"symbol": "KO", "name": "Coca-Cola", "sector": "Consumer Staples", "close": 94.0, "ma50": 95.0, "ma200": 85.0, "pct_above_ma50": -1.0, "alpha_percentile": 93.0, "rs_rating": 74, "rsi14": 48.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
+            {"symbol": "EARN1", "name": "PreEarn Co", "sector": "Technology", "close": 120.0, "ma50": 115.0, "ma200": 100.0, "pct_above_ma50": 4.3, "alpha_percentile": 98.0, "rs_rating": 90, "rsi14": 57.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 12, "next_earnings_date": "2027-01-12"},
         ]).to_csv(sc_dir / "screening_full_2026-12-31.csv", index=False)
 
         sleeve = build_live_stock_sleeve(st, s, "2026-12-31")
         syms = [a["symbol"] for a in sleeve["allocations"]]
         assert "AMZN" in sleeve["blocked_rate_shock"] and "AMZN" not in syms, sleeve
         assert "JPM" not in syms, f"Sector cap=2 violated: {syms}"
-        assert set(syms) == {"MA", "V", "KO"}, sleeve
-        assert all(a["stock_sl"] < a["spot"] and a["est_shares_dual50"] > 0 for a in sleeve["allocations"])
-    print("[PASS] Dual-track live stock sleeve (RATE_SHOCK_UP block, sector cap=2, fractional shares & SL) verified.")
+        # Clean leaders MA, V, KO come BEFORE pre-earnings fallback EARN1, and EARN1 gets pre_earnings_exit_date = 2027-01-10!
+        assert syms[:3] == ["MA", "V", "KO"], syms
+        earn_rec = next(a for a in sleeve["allocations"] if a["symbol"] == "EARN1")
+        assert earn_rec["earnings_in_window"] is True and earn_rec["pre_earnings_exit_date"] == "2027-01-10", earn_rec
+
+        # P0 #1: Force RISK_OFF (VIX=32) -> auto de-risks stock sleeve by 50% (max 3 positions, 25% dual pct)!
+        st.upsert_ohlcv(
+            "VIX", "BENCHMARK",
+            pd.DataFrame({"trade_date": spy["trade_date"], "open": 32.0, "high": 33.0, "low": 31.0, "close": 32.0, "volume": 0.0, "turnover": 0.0}),
+            source="test",
+        )
+        sleeve_ro = build_live_stock_sleeve(st, s, "2026-12-31")
+        assert sleeve_ro["us_regime"] == "RISK_OFF" and sleeve_ro["regime_scale"] == 0.50, sleeve_ro
+        assert sleeve_ro["effective_dual_stock_pct"] == 25.0 and len(sleeve_ro["allocations"]) == 3, sleeve_ro
+        # And EARN1 was cleanly excluded because 3 clean leaders (MA, V, KO) already filled RISK_OFF slots!
+        assert "EARN1" in sleeve_ro["blocked_earnings_window"], sleeve_ro
+
+        # P0 #3 + P2 #7 + P1 #5: Stock sleeve history tracking, HOLD_LEADER vs ROTATE_DUE, summary_stats & conflict-free merge
+        rows_d0 = [{"s": "MA", "c": 670.0}, {"s": "V", "c": 440.0}, {"s": "KO", "c": 94.0}]
+        update_recommendation_history(tp, "2026-12-31", [], rows_d0, {"allocations": []}, {"us_regime": "NEUTRAL_CHOP"}, app_version="v5.6", git_commit="111aaaa", stock_sleeve=sleeve_ro)
+        # Fast-forward 25 days to 2027-01-25: MA stays in leader sleeve (HOLD_LEADER, +4.5%), KO drops out (ROTATE_DUE)
+        rows_d25 = [{"s": "MA", "c": 700.0}, {"s": "V", "c": 450.0}, {"s": "KO", "c": 92.0}]
+        next_sleeve = {"allocations": [{"symbol": "MA", "spot": 700.0, "exit_review_date": "2027-02-18", "stock_sl": 650.0, "target_usd_dual50": 1333.0, "est_shares_dual50": 1.904}]}
+        hist_after = update_recommendation_history(tp, "2027-01-25", [], rows_d25, {"allocations": []}, {"us_regime": "RISK_ON"}, app_version="v5.6", git_commit="222bbbb", stock_sleeve=next_sleeve)
+        ma_old = next(x for x in hist_after if x["run_date"] == "2026-12-31" and x["symbol"] == "MA")
+        ko_old = next(x for x in hist_after if x["run_date"] == "2026-12-31" and x["symbol"] == "KO")
+        assert ma_old["status"] == "HOLD_LEADER" and ma_old["dir_spot_pct"] > 4.0, ma_old
+        assert ko_old["status"] == "ROTATE_DUE" and ko_old["dir_spot_pct"] < 0.0, ko_old
+        stats = compute_history_stats(hist_after, as_of_date="2027-01-25")
+        assert stats["stock_count"] == 4 and abs(stats["stock_win_rate_pct"] - 66.7) < 0.2, stats
+
+        # Conflict-free CI history merger check
+        f_old, f_new, f_out = tp / "old_h.json", tp / "new_h.json", tp / "merged_h.json"
+        atomic_write_json(f_old, {"app_version": "v5.6", "entries": [{"id": "A1", "run_date": "2026-12-20", "tier": "TIER_1", "dir_spot_pct": 5.0}]})
+        atomic_write_json(f_new, {"app_version": "v5.6", "entries": [{"id": "A1", "run_date": "2026-12-20", "tier": "TIER_1", "dir_spot_pct": 8.0}, {"id": "B2", "run_date": "2026-12-31", "tier": "STOCK_CORE", "dir_spot_pct": 2.0}]})
+        merge_history_files(f_old, f_new, f_out)
+        merged_b = safe_read_json(f_out)
+        assert merged_b["count"] == 2 and any(x["id"] == "A1" and x["dir_spot_pct"] == 8.0 for x in merged_b["entries"]), merged_b
+    print("[PASS] v5.6 P0+P1+P2 upgrades (24d earnings guard, RISK_OFF 50% de-risk, HOLD_LEADER, history stats & CI merge) verified.")
 
 
 if __name__ == "__main__":
@@ -795,4 +838,4 @@ if __name__ == "__main__":
     verify_v54_hd_sl_fomc_history()
     verify_v55_tightening_and_rate_guard()
     verify_dual_track_sleeve()
-    print("ALL V5.5 DUAL-TRACK VERIFICATION CHECKS PASSED.")
+    print("ALL V5.6 P0+P1+P2 VERIFICATION CHECKS PASSED.")

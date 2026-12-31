@@ -1,5 +1,5 @@
 {
-  "project_name": "Institutional US Barbell Convexity Desk v5.5",
+  "project_name": "Institutional US Barbell Convexity Desk v5.6",
   "timezone": "Asia/Hong_Kong",
   "paths": {
     "db_path": "data/quant_data.db",
@@ -72,6 +72,10 @@
     "max_concurrent_spreads": 6,
     "max_neutral_bear_spreads": 2,
     "block_rate_sensitive_bull_on_shock": true,
+    "stock_hold_days": 24,
+    "stock_earnings_buffer_days": 24,
+    "stock_risk_off_scale": 0.50,
+    "stock_hold_through_if_leader": true,
     "max_debit_per_spread_usd": 240.0,
     "min_debit_per_spread_usd": 45.0,
     "max_sector_spreads": 2,
@@ -83,7 +87,7 @@
     "roll_exit_dte": 14
   },
   "backtest": {
-    "strategy_version": "v5.5_barbell_multiphase_debit",
+    "strategy_version": "v5.6_barbell_dual_track",
     "lookback_trading_days": 2520,
     "initial_capital": 8000.0,
     "commission_rate": 0.001,
@@ -100,7 +104,7 @@
     "max_holding_days": 180
   },
   "options": {
-    "model_version": "v5.5_double_barrier_debit_only",
+    "model_version": "v5.6_double_barrier_debit_only",
     "positive_skew_debit_only": true,
     "block_rate_sensitive_bull_on_shock": true,
     "scan_all_us_watchlist": true,

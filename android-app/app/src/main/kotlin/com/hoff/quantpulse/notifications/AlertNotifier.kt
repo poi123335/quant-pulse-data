@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.hoff.quantpulse.MainActivity
 import com.hoff.quantpulse.R
 import com.hoff.quantpulse.data.SyncSummary
+import java.util.Locale
 
 object AlertNotifier {
   const val CHANNEL_ID = "quant_premarket_alerts"
@@ -22,10 +23,10 @@ object AlertNotifier {
   fun ensureChannel(context: Context) {
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "每日美股槓鈴正偏度速報",
+      "每日美股雙軌與槓鈴速報",
       NotificationManager.IMPORTANCE_HIGH,
     ).apply {
-      description = "推送宏觀政權轉燈、Bull Call / Bear Put 槓鈴籃子及業績防雷提醒"
+      description = "推送雙軌正股精選、槓鈴期權籃子、債息議息警戒及持倉到價／止蝕提醒"
     }
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.createNotificationChannel(channel)
@@ -42,14 +43,24 @@ object AlertNotifier {
     }
 
     val titlePrefix = if (isManualTest) "[測試] " else ""
-    val title = "${titlePrefix}QuantPulse v5.2 (${summary.runDate}) · ${summary.regimeShort} | T1:${summary.tier1Count}"
+    val title = "${titlePrefix}QuantPulse ${summary.appVersion} (${summary.runDate}) · ${summary.regimeShort} | 正股${summary.stockSleeveSymbols.size} · T1:${summary.tier1Count}"
 
     val lines = buildList {
-      add("多頭買升 ${summary.bullSymbols.size} 隻 / 空頭買跌 ${summary.bearSymbols.size} 隻")
-      if (summary.basketSymbols.isNotEmpty()) {
-        add("槓鈴籃子：${summary.basketSymbols.take(6).joinToString(" · ")}")
+      if (summary.positionAlerts.isNotEmpty()) {
+        add("🔔 持倉提醒：${summary.positionAlerts.take(4).joinToString(" · ")}")
       }
-      if (summary.earningsWarnings.isNotEmpty()) {
+      if (summary.stockSleeveSymbols.isNotEmpty()) {
+        add("📈 雙軌正股：${summary.stockSleeveSymbols.take(6).joinToString(" · ")}")
+      }
+      if (summary.basketSymbols.isNotEmpty()) {
+        add("🎯 槓鈴期權：${summary.basketSymbols.take(6).joinToString(" · ")}")
+      } else {
+        add("🛡️ 期權 T1 觀望（未動用預算留美債池收息）")
+      }
+      if (summary.rateRegime == "RATE_SHOCK_UP" || summary.fomcWindow) {
+        val fomcPart = summary.daysToFomc?.let { " · 距FOMC ${it}日" } ?: ""
+        add("🏦 ${summary.rateLabelZh} (10Y ${String.format(Locale.US, "%.2f", summary.tnxYield)}%)$fomcPart")
+      } else if (summary.earningsWarnings.isNotEmpty()) {
         add("⚠️ " + summary.earningsWarnings.take(2).joinToString("｜"))
       }
     }
@@ -68,7 +79,7 @@ object AlertNotifier {
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle(title)
-      .setContentText(lines.firstOrNull() ?: "點擊查看 v5.2 槓鈴正偏度價差（Bull Call / Bear Put）")
+      .setContentText(lines.firstOrNull() ?: "點擊查看雙軌正股與槓鈴期權策略")
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)

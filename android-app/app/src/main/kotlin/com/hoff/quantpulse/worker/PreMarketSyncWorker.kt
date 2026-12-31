@@ -28,10 +28,15 @@ class PreMarketSyncWorker(
       onSuccess = { summary ->
         val lastNotified = repo.getLastNotifiedDate()
         val lastRegime = repo.getLastNotifiedRegime()
-        // Deduplicate: notify once per new trading date OR when macro regime flips!
-        if (lastNotified != summary.runDate || (lastRegime != null && lastRegime != summary.usRegime)) {
+        val alertSig = if (summary.positionAlerts.isNotEmpty()) {
+          "${summary.runDate}:${summary.positionAlerts.sorted().joinToString("|")}"
+        } else ""
+        val hasNewPosAlert = alertSig.isNotEmpty() && alertSig != repo.getLastPositionAlertSig()
+
+        // Notify once per new trading date, macro regime flip, OR new tracked position TP/SL/roll alert!
+        if (lastNotified != summary.runDate || (lastRegime != null && lastRegime != summary.usRegime) || hasNewPosAlert) {
           AlertNotifier.notifySummary(applicationContext, summary, isManualTest = false)
-          repo.markNotified(summary.runDate, summary.usRegime)
+          repo.markNotified(summary.runDate, summary.usRegime, alertSig)
         }
         Result.success()
       },

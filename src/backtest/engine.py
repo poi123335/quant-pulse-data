@@ -668,6 +668,7 @@ def _prepare_barbell_universe(
         "high_np": high_np,
         "low_np": low_np,
         "yz_np": yz_np,
+        "ma200_np": ma200_np,
         "spy_ret_arr": regime_hist["spy_ret"].to_numpy(dtype=float),
         "reg_arr": regime_hist["regime"].astype(str).to_numpy(),
         "iso_weeks": [(int(ts.isocalendar()[0]), int(ts.isocalendar()[1])) for ts in pd.to_datetime(cal_dates)],
@@ -1133,161 +1134,299 @@ def run_walkforward_barbell_backtest(
         "不參與上市前橫截面評分。歷史無風險利率優先採用 ^IRX 13 週美債實績。"
     )
 
-    # 5) Honest Structure Comparison (v5.5): Dual-Track 50/25/25 vs Barbell Spread vs Direct Fractional Stock Swing vs Naked Single-Leg Call (VRP 1.20/1.12)
-    def _sim_alt_ensemble(mode: str, budget_frac: float, ticket_pct: float, max_pos: int, hold_days: float = 24.0) -> dict[str, Any]:
-        alt_cohs = []
-        block_rs = bool(pf_cfg.get("block_rate_sensitive_bull_on_shock", True))
-        tnx_sh_arr = uni.get("tnx_shock")
+    # 5) Honest Unified-Wallet Structure Comparison (v5.6):
+    #    - True Single-$8,000-Wallet Dual-Track 50/25/25 (no daily rebalance illusion!)
+    #    - Closing-basis `stock_sl` + `RISK_OFF` 50% de-risking + 24d Hold-Through-If-Leader (saves round-trip slippage!)
+    risk_off_scale = float(pf_cfg.get("stock_risk_off_scale", 0.50))
+    hold_through_leader = bool(pf_cfg.get("stock_hold_through_if_leader", True))
+    stk_hold_days = float(pf_cfg.get("stock_hold_days", 24.0))
+    block_rs = bool(pf_cfg.get("block_rate_sensitive_bull_on_shock", True))
+    max_spreads_cfg = int(pf_cfg.get("max_concurrent_spreads", 6))
+    max_nb_cfg = int(pf_cfg.get("max_neutral_bear_spreads", 2))
+    max_sec_cfg = int(pf_cfg.get("max_sector_spreads", 2))
+    max_corr_cfg = float(pf_cfg.get("max_pairwise_corr", 0.78))
+    tp_mult_cfg = float(pf_cfg.get("gtc_take_profit_pct", settings.get("options", {}).get("gtc_tp_gain_mult", 0.65)))
+    roll_dte_cfg = float(pf_cfg.get("roll_exit_dte", settings.get("options", {}).get("roll_exit_dte", 14)))
+    min_rr_cfg = float(settings.get("options", {}).get("min_reward_risk_ratio", 1.20))
+    iv_mult_cfg = float(bt_cfg.get("option_mark_iv_mult", bt_cfg.get("option_entry_iv_mult", 1.05)))
+    comm_side_2l = float(settings.get("options", {}).get("commission_per_leg_usd", 0.65)) * 2.0
+    tnx_sh_arr = uni.get("tnx_shock")
+    ma200_arr_u = uni["ma200_np"]
+
+    def _sim_unified_wallet_ensemble(
+        stock_frac: float,
+        opt_frac: float,
+        single_call_mode: bool = False,
+    ) -> dict[str, Any]:
+        ens_cohs = []
         for wd in range(5):
-            cash_a = initial_capital
-            pos_a: list[dict[str, Any]] = []
-            eq_a: list[float] = []
-            last_wk_a = (-1, -1)
-            for idx_a in range(uni["start_idx"], len(uni["cal_dates"])):
-                pidx = idx_a - 1
-                rft = float(uni["rf_arr"][idx_a])
-                cash_a += cash_a * (rft / 252.0)
-                kept_a: list[dict[str, Any]] = []
-                aval_a = 0.0
-                for p in pos_a:
+            cash_w = initial_capital
+            stk_pos: list[dict[str, Any]] = []
+            opt_pos: list[dict[str, Any]] = []
+            eq_w: list[float] = []
+            last_wk_w = (-1, -1)
+
+            for idx_w in range(uni["start_idx"], len(uni["cal_dates"])):
+                pidx = idx_w - 1
+                prev_reg = str(uni["reg_arr"][pidx])
+                rft = float(uni["rf_arr"][idx_w])
+                cash_w += cash_w * (rft / 252.0)
+
+                reg_mult = risk_off_scale if prev_reg == "RISK_OFF" else 1.0
+                eff_stk_max_n = max(1, int(round(6 * reg_mult))) if stock_frac > 0 else 0
+
+                # Build today's top eligible BULL leader set for P0 #3 Hold-Through check
+                top_leaders_today: set[str] = set()
+                if stock_frac > 0 and idx_w in uni["daily_signals"]:
+                    bp_today, _, _ = uni["daily_signals"][idx_w]
+                    for _, sym_l in bp_today:
+                        sec_l = uni["sector_map"].get(sym_l, "Other")
+                        if block_rs and tnx_sh_arr is not None and bool(tnx_sh_arr[pidx]) and (sym_l.upper() in RATE_SENSITIVE_SYMBOLS or sec_l in RATE_SENSITIVE_SECTORS):
+                            continue
+                        top_leaders_today.add(sym_l)
+                        if len(top_leaders_today) >= eff_stk_max_n:
+                            break
+
+                # A) Mark & manage Stock Sleeve (closing-basis stock_sl + 24d Hold-Through-If-Leader)
+                kept_stk: list[dict[str, Any]] = []
+                val_stk = 0.0
+                for p in stk_pos:
                     ci = uni["col_to_idx"][p["symbol"]]
-                    if mode == "single_call":
-                        p["rem"] -= 365.0 / 252.0
-                        tr = max(0.0, p["rem"] / 365.0)
-                        cs = float(uni["close_np"][idx_a, ci]) * p["ps"]
-                        iv_m = max(0.12, min(0.85, float(uni["yz_np"][idx_a, ci]) * 1.12))
-                        cv = _bs_option_price(cs, p["k"], tr, iv_m, r=rft, q=p["q"], is_call=True)
-                        if p["rem"] <= 14.0:
-                            cash_a += max(0.0, (max(0.01, cv - 0.03) * 100.0 - 0.65) * p["qty"])
+                    p["held"] += 365.0 / 252.0
+                    cs = float(uni["close_np"][idx_w, ci])
+                    hit_sl = p["sl_px"] > 0 and cs <= p["sl_px"]
+                    if hit_sl:
+                        cash_w += p["sh"] * cs * 0.9995 * 0.9995
+                    elif p["held"] >= stk_hold_days:
+                        if hold_through_leader and (p["symbol"] in top_leaders_today) and (len(kept_stk) < eff_stk_max_n):
+                            p["held"] = 0.0
+                            m2_now = float(ma200_arr_u[idx_w, ci])
+                            m2_cand = m2_now if (math.isfinite(m2_now) and 0 < m2_now < cs * 0.995) else 0.0
+                            p["sl_px"] = max(p["sl_px"], max(m2_cand, cs * 0.93))
+                            kept_stk.append(p)
+                            val_stk += p["sh"] * cs
                         else:
-                            kept_a.append(p)
-                            aval_a += cv * 100.0 * p["qty"]
+                            cash_w += p["sh"] * cs * 0.9995 * 0.9995
                     else:
-                        p["held"] += 365.0 / 252.0
-                        cs = float(uni["close_np"][idx_a, ci])
-                        if p["held"] >= hold_days:
-                            cash_a += p["sh"] * cs * 0.9995 * 0.9995
+                        kept_stk.append(p)
+                        val_stk += p["sh"] * cs
+                stk_pos = kept_stk
+
+                # B) Mark & manage Option Sleeve (Debit Spreads or realistic-VRP Single-Leg Call)
+                kept_opt: list[dict[str, Any]] = []
+                val_opt = 0.0
+                for p in opt_pos:
+                    ci = uni["col_to_idx"][p["symbol"]]
+                    p["rem_calendar_days"] -= 365.0 / 252.0
+                    tr = max(0.0, p["rem_calendar_days"] / 365.0)
+                    ps = float(p.get("px_scale", 1.0))
+                    cs = float(uni["close_np"][idx_w, ci]) * ps
+                    if single_call_mode:
+                        iv_m = max(0.12, min(0.85, float(uni["yz_np"][idx_w, ci]) * 1.12))
+                        cv = _bs_option_price(cs, p["k_long"], tr, iv_m, r=rft, q=p["div_q"], is_call=True)
+                        if p["rem_calendar_days"] <= roll_dte_cfg:
+                            cash_w += max(0.0, (max(0.01, cv - 0.03) * 100.0 - 0.65) * p["qty"])
                         else:
-                            kept_a.append(p)
-                            aval_a += p["sh"] * cs
-                pos_a = kept_a
-                tot_a = cash_a + aval_a
-                wk_a = uni["iso_weeks"][idx_a]
-                is_rb = (wk_a != last_wk_a) and (uni["weekdays"][idx_a] >= wd)
+                            kept_opt.append(p)
+                            val_opt += cv * 100.0 * p["qty"]
+                    else:
+                        hs = float(uni["high_np"][idx_w, ci]) * ps
+                        ls = float(uni["low_np"][idx_w, ci]) * ps
+                        iv_m = max(0.12, min(0.85, float(uni["yz_np"][idx_w, ci]) * iv_mult_cfg))
+                        fav = hs if p["direction"] == "BULL" else ls
+                        cv = _bs_vertical_debit_value(cs, p["k_long"], p["k_short"], tr, iv_m, p["direction"], r=rft, q=p["div_q"])
+                        fv = _bs_vertical_debit_value(fav, p["k_long"], p["k_short"], tr, iv_m, p["direction"], r=rft, q=p["div_q"])
+                        tp_sh = min(p["width"] - 0.04, p["entry_debit_sh"] * (1.0 + tp_mult_cfg))
+                        ex_sh = None
+                        if fv >= tp_sh:
+                            ex_sh = max(0.01, tp_sh - base_slip)
+                        elif p["rem_calendar_days"] <= roll_dte_cfg:
+                            ex_sh = max(0.01, cv - base_slip)
+                        if ex_sh is not None:
+                            cash_w += max(0.0, (ex_sh * 100.0 - comm_side_2l) * p["qty"])
+                        else:
+                            kept_opt.append(p)
+                            val_opt += cv * 100.0 * p["qty"]
+                opt_pos = kept_opt
+
+                tot_w = cash_w + val_stk + val_opt
+                wk_w = uni["iso_weeks"][idx_w]
+                is_rb = (wk_w != last_wk_w) and (uni["weekdays"][idx_w] >= wd)
                 if is_rb:
-                    last_wk_a = wk_a
-                if is_rb and len(pos_a) < max_pos and idx_a in uni["daily_signals"]:
-                    avail_a = min(tot_a * budget_frac - aval_a, cash_a * 0.98)
-                    bt_a = max(120.0, tot_a * ticket_pct)
-                    if avail_a >= 80.0:
-                        bp_a, _, corr_a = uni["daily_signals"][idx_a]
-                        held_a = {p["symbol"] for p in pos_a}
-                        sec_a: dict[str, int] = {}
-                        for p in pos_a:
-                            sec_a[p["sec"]] = sec_a.get(p["sec"], 0) + 1
-                        for _, sym in bp_a:
-                            if len(pos_a) >= max_pos or avail_a < 80.0 or sym in held_a:
-                                continue
-                            sec_s = uni["sector_map"].get(sym, "Other")
-                            if block_rs and tnx_sh_arr is not None and bool(tnx_sh_arr[pidx]) and (sym.upper() in RATE_SENSITIVE_SYMBOLS or sec_s in RATE_SENSITIVE_SECTORS):
-                                continue
-                            if sec_a.get(sec_s, 0) >= 2:
-                                continue
-                            too_c = any(
-                                (sym in corr_a.index and p["symbol"] in corr_a.columns and pd.notna(corr_a.loc[sym, p["symbol"]]) and float(corr_a.loc[sym, p["symbol"]]) > 0.78)
-                                for p in pos_a
-                            )
-                            if too_c:
-                                continue
-                            ci = uni["col_to_idx"][sym]
-                            se = float(uni["close_np"][pidx, ci])
-                            if not math.isfinite(se) or se <= 1.0:
-                                continue
-                            if mode == "single_call":
-                                yze = float(uni["yz_np"][pidx, ci])
-                                if yze > 0.55:
+                    last_wk_w = wk_w
+
+                if is_rb and idx_w in uni["daily_signals"]:
+                    bp_w, sp_w, corr_w = uni["daily_signals"][idx_w]
+
+                    # 1) Stock Sleeve Entries (from unified cash_w, scaled down in RISK_OFF!)
+                    if stock_frac > 0 and len(stk_pos) < eff_stk_max_n:
+                        eff_s_frac = stock_frac * reg_mult
+                        avail_s = min(tot_w * eff_s_frac - val_stk, cash_w * 0.96)
+                        bt_s = max(120.0, (tot_w * eff_s_frac) / max(1, eff_stk_max_n))
+                        if avail_s >= 80.0:
+                            held_s = {p["symbol"] for p in stk_pos}
+                            sec_s: dict[str, int] = {}
+                            for p in stk_pos:
+                                sec_s[p["sec"]] = sec_s.get(p["sec"], 0) + 1
+                            for _, sym in bp_w:
+                                if len(stk_pos) >= eff_stk_max_n or avail_s < 80.0 or sym in held_s:
                                     continue
-                                ps = (100.0 / se) if se < 50.0 else 1.0
-                                es = se * ps
-                                ive = max(0.14, min(0.75, yze * 1.20))
-                                step_k = 0.5 if es < 60 else (1.0 if es < 200 else 2.5)
-                                k_pick = round(es / step_k) * step_k
-                                px_c = _bs_option_price(es, k_pick, 38.0 / 365.0, ive, r=rft, q=uni["div_map"].get(sym, 0.008), is_call=True) + 0.03
-                                u_c = px_c * 100.0 + 0.65
-                                if u_c <= 0 or u_c > min(bt_a, avail_a):
+                                sec_nm = uni["sector_map"].get(sym, "Other")
+                                if block_rs and tnx_sh_arr is not None and bool(tnx_sh_arr[pidx]) and (sym.upper() in RATE_SENSITIVE_SYMBOLS or sec_nm in RATE_SENSITIVE_SECTORS):
                                     continue
-                                qty_c = int(min(bt_a, avail_a) // u_c)
-                                if qty_c < 1:
+                                if sec_s.get(sec_nm, 0) >= 2:
                                     continue
-                                cost_c = u_c * qty_c
-                                cash_a -= cost_c
-                                avail_a -= cost_c
-                                cv0 = _bs_option_price(float(uni["close_np"][idx_a, ci]) * ps, k_pick, 37.0 / 365.0, max(0.12, min(0.85, float(uni["yz_np"][idx_a, ci]) * 1.12)), r=rft, q=uni["div_map"].get(sym, 0.008), is_call=True)
-                                aval_a += cv0 * 100.0 * qty_c
-                                pos_a.append({"symbol": sym, "sec": sec_s, "k": k_pick, "ps": ps, "q": uni["div_map"].get(sym, 0.008), "qty": qty_c, "rem": 38.0})
-                                sec_a[sec_s] = sec_a.get(sec_s, 0) + 1
+                                too_c = any(
+                                    (sym in corr_w.index and p["symbol"] in corr_w.columns and pd.notna(corr_w.loc[sym, p["symbol"]]) and float(corr_w.loc[sym, p["symbol"]]) > max_corr_cfg)
+                                    for p in stk_pos
+                                )
+                                if too_c:
+                                    continue
+                                ci = uni["col_to_idx"][sym]
+                                se = float(uni["close_np"][pidx, ci])
+                                if not math.isfinite(se) or se <= 1.0:
+                                    continue
+                                m2_e = float(ma200_arr_u[pidx, ci])
+                                m2_c = m2_e if (math.isfinite(m2_e) and 0 < m2_e < se * 0.995) else 0.0
+                                sl_px = max(m2_c, se * 0.93)
+                                spend_s = min(bt_s, avail_s)
+                                sh_s = (spend_s / 1.0005) / (se * 1.0005)
+                                cash_w -= spend_s
+                                avail_s -= spend_s
+                                val_stk += sh_s * float(uni["close_np"][idx_w, ci])
+                                stk_pos.append({"symbol": sym, "sec": sec_nm, "sh": sh_s, "held": 0.0, "sl_px": sl_px})
+                                held_s.add(sym)
+                                sec_s[sec_nm] = sec_s.get(sec_nm, 0) + 1
+
+                    # 2) Option Sleeve Entries (from remaining unified cash_w!)
+                    max_o_n = 2 if single_call_mode else max_spreads_cfg
+                    if opt_frac > 0 and len(opt_pos) < max_o_n:
+                        avail_o = min(tot_w * opt_frac - val_opt, cash_w * 0.95)
+                        t_pct = 0.125 if single_call_mode else 0.03
+                        target_o = max(120.0, tot_w * t_pct)
+                        unit_cap_o = target_o if single_call_mode else min(240.0, target_o)
+                        if avail_o >= 90.0:
+                            held_o = {p["symbol"] for p in opt_pos}
+                            b_av = [(sc, s) for sc, s in bp_w if s not in held_o]
+                            s_av = [(sc, s) for sc, s in sp_w if s not in held_o]
+                            if single_call_mode or prev_reg == "RISK_ON":
+                                plan_o = [("BULL", s) for _, s in b_av[:6]]
+                            elif prev_reg == "RISK_OFF":
+                                plan_o = [("BEAR", s) for _, s in s_av[:4]] + [("BULL", s) for _, s in b_av[:2]]
                             else:
-                                spend_a = min(bt_a, avail_a)
-                                sh_a = (spend_a / 1.0005) / (se * 1.0005)
-                                cash_a -= spend_a
-                                avail_a -= spend_a
-                                aval_a += sh_a * float(uni["close_np"][idx_a, ci])
-                                pos_a.append({"symbol": sym, "sec": sec_s, "sh": sh_a, "held": 0.0})
-                                sec_a[sec_s] = sec_a.get(sec_s, 0) + 1
-                eq_a.append(cash_a + aval_a)
-            alt_cohs.append(pd.Series(eq_a, index=sim_dates, dtype=float))
-        ae = sum(alt_cohs) / 5.0
+                                nb = min(max_nb_cfg, len(s_av))
+                                n_bf = max(0, max_spreads_cfg - nb)
+                                plan_o = [("BULL", s) for _, s in b_av[:n_bf]] + [("BEAR", s) for _, s in s_av[:nb]] + [("BULL", s) for _, s in b_av[n_bf:]]
+                            sec_o: dict[str, int] = {}
+                            for p in opt_pos:
+                                sec_o[p["sector"]] = sec_o.get(p["sector"], 0) + 1
+                            for dir_o, sym in plan_o:
+                                if len(opt_pos) >= max_o_n or avail_o < 90.0:
+                                    break
+                                sec_nm = uni["sector_map"].get(sym, "Other")
+                                if dir_o == "BULL" and block_rs and tnx_sh_arr is not None and bool(tnx_sh_arr[pidx]) and (sym.upper() in RATE_SENSITIVE_SYMBOLS or sec_nm in RATE_SENSITIVE_SECTORS):
+                                    continue
+                                if sec_o.get(sec_nm, 0) >= max_sec_cfg:
+                                    continue
+                                too_c = any(
+                                    (p["direction"] == dir_o and sym in corr_w.index and p["symbol"] in corr_w.columns and pd.notna(corr_w.loc[sym, p["symbol"]]) and float(corr_w.loc[sym, p["symbol"]]) > max_corr_cfg)
+                                    for p in opt_pos
+                                )
+                                if too_c:
+                                    continue
+                                ci = uni["col_to_idx"][sym]
+                                se = float(uni["close_np"][pidx, ci])
+                                yze = float(uni["yz_np"][pidx, ci])
+                                q_div = uni["div_map"].get(sym, 0.008)
+                                if single_call_mode:
+                                    if not math.isfinite(se) or se <= 1.0 or yze > 0.55:
+                                        continue
+                                    ps = (100.0 / se) if se < 50.0 else 1.0
+                                    es = se * ps
+                                    ive = max(0.14, min(0.75, yze * 1.20))
+                                    step_k = 0.5 if es < 60 else (1.0 if es < 200 else 2.5)
+                                    k_pick = round(es / step_k) * step_k
+                                    px_c = _bs_option_price(es, k_pick, 38.0 / 365.0, ive, r=rft, q=q_div, is_call=True) + 0.03
+                                    u_c = px_c * 100.0 + 0.65
+                                    if u_c <= 0 or u_c > min(target_o, avail_o):
+                                        continue
+                                    qty_c = int(min(target_o, avail_o) // u_c)
+                                    if qty_c < 1:
+                                        continue
+                                    cost_c = u_c * qty_c
+                                    cash_w -= cost_c
+                                    avail_o -= cost_c
+                                    cv0 = _bs_option_price(float(uni["close_np"][idx_w, ci]) * ps, k_pick, 37.0 / 365.0, max(0.12, min(0.85, float(uni["yz_np"][idx_w, ci]) * 1.12)), r=rft, q=q_div, is_call=True)
+                                    val_opt += cv0 * 100.0 * qty_c
+                                    opt_pos.append({"symbol": sym, "sector": sec_nm, "direction": "BULL", "k_long": k_pick, "px_scale": ps, "div_q": q_div, "qty": qty_c, "rem_calendar_days": 38.0})
+                                    sec_o[sec_nm] = sec_o.get(sec_nm, 0) + 1
+                                else:
+                                    tk = _construct_synthetic_debit_ticket(
+                                        sym, sec_nm, se, yze, dir_o,
+                                        max_debit_usd=min(unit_cap_o, avail_o),
+                                        r=rft, q=q_div, iv_mult=iv_mult_cfg,
+                                        entry_slip_sh=base_slip, comm_side=comm_side_2l, min_rr=min_rr_cfg,
+                                    )
+                                    if tk:
+                                        u_d = tk["unit_debit_1c"]
+                                        max_sp = min(target_o, avail_o, cash_w * 0.50)
+                                        qty_d = int(max_sp // u_d) if u_d > 0 else 0
+                                        if qty_d >= 1:
+                                            cost_d = u_d * qty_d
+                                            tk["qty"] = qty_d
+                                            tk["debit_1c"] = cost_d
+                                            cash_w -= cost_d
+                                            avail_o -= cost_d
+                                            ps = float(tk.get("px_scale", 1.0))
+                                            cv0 = _bs_vertical_debit_value(float(uni["close_np"][idx_w, ci]) * ps, tk["k_long"], tk["k_short"], 37.0 / 365.0, max(0.12, min(0.85, float(uni["yz_np"][idx_w, ci]) * iv_mult_cfg)), dir_o, r=rft, q=q_div)
+                                            val_opt += cv0 * 100.0 * qty_d
+                                            opt_pos.append(tk)
+                                            sec_o[sec_nm] = sec_o.get(sec_nm, 0) + 1
+
+                eq_w.append(cash_w + val_stk + val_opt)
+            ens_cohs.append(pd.Series(eq_w, index=sim_dates, dtype=float))
+
+        ae = sum(ens_cohs) / 5.0
         ar = ae.pct_change().dropna()
         aex = ar - rf_daily_s.reindex(ar.index).fillna(rf_daily)
         return {
+            "ending_equity": round(float(ae.iloc[-1]), 2),
             "total_return_pct": round(((float(ae.iloc[-1]) / initial_capital) - 1.0) * 100.0, 2),
             "cagr_pct": round((((float(ae.iloc[-1]) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0, 2),
             "max_dd_pct": round(float(((ae - ae.cummax()) / ae.cummax()).min()) * 100.0, 2),
             "sharpe": round(float((aex.mean() / max(float(aex.std()), 1e-8)) * math.sqrt(252.0)), 2),
-            "eq_series": ae,
         }
 
-    st_50 = _sim_alt_ensemble("stock", 0.50, 0.083, 6, 24.0)
-    st_75 = _sim_alt_ensemble("stock", 0.75, 0.125, 6, 24.0)
-    sl_call = _sim_alt_ensemble("single_call", 0.25, 0.125, 2)
-
-    # Exact Dual-Track 50/25/25 combination sharing the single T-Bill cash base (zero double-counted interest!)
-    r_st50 = st_50["eq_series"].pct_change().fillna(0.0)
-    r_barbell = p_eq.pct_change().fillna(0.0)
-    r_rf_d = (uni["rf_series"].iloc[uni["start_idx"] :] / 252.0).reindex(r_st50.index).fillna(rf_daily)
-    r_dual = r_st50 + (r_barbell - r_rf_d)
-    eq_dual = initial_capital * (1.0 + r_dual).cumprod()
-    eq_dual.iloc[0] = initial_capital
-    dr_ex = eq_dual.pct_change().dropna() - rf_daily_s.reindex(eq_dual.index[1:]).fillna(rf_daily)
     dual_stats = {
-        "label_zh": "⚡ 雙軌 50%正股 + 25%價差 + 25%美債",
-        "total_return_pct": round(((float(eq_dual.iloc[-1]) / initial_capital) - 1.0) * 100.0, 2),
-        "cagr_pct": round((((float(eq_dual.iloc[-1]) / initial_capital) ** (1.0 / years)) - 1.0) * 100.0, 2),
-        "max_dd_pct": round(float(((eq_dual - eq_dual.cummax()) / eq_dual.cummax()).min()) * 100.0, 2),
-        "sharpe": round(float((dr_ex.mean() / max(float(dr_ex.std()), 1e-8)) * math.sqrt(252.0)), 2),
+        "label_zh": "⚡ 雙軌 50%正股 + 25%價差 + 25%美債 (單一錢包)",
+        **_sim_unified_wallet_ensemble(0.50, 0.25, single_call_mode=False),
+    }
+    st_50 = {
+        "label_zh": "正股碎股 50% + 美債 50% (止蝕+續抱)",
+        **_sim_unified_wallet_ensemble(0.50, 0.0, single_call_mode=False),
+    }
+    st_75 = {
+        "label_zh": "正股碎股 75% + 美債 25% (止蝕+續抱)",
+        **_sim_unified_wallet_ensemble(0.75, 0.0, single_call_mode=False),
+    }
+    sl_call = {
+        "label_zh": "單腿 ATM Call (VRP 1.20/1.12)",
+        **_sim_unified_wallet_ensemble(0.0, 0.25, single_call_mode=True),
     }
 
     structure_comparison = {
         "dual_track_50_25_25": dual_stats,
         "barbell_spread": {
-            "label_zh": "2腿借方價差 (v5.5 槓鈴)",
+            "label_zh": "2腿借方價差 (v5.6 槓鈴 0/25/75)",
+            "ending_equity": round(float(p_eq.iloc[-1]), 2),
             "total_return_pct": round(p_tot, 2),
             "cagr_pct": round(p_cagr, 2),
             "max_dd_pct": round(p_dd, 2),
             "sharpe": round(p_sharpe, 2),
         },
-        "single_leg_call": {
-            "label_zh": "單腿 ATM Call (VRP 1.20/1.12)",
-            **{k: v for k, v in sl_call.items() if k != "eq_series"},
-        },
-        "stock_swing_50": {
-            "label_zh": "正股碎股 50% + 美債 50% (24日輪動)",
-            **{k: v for k, v in st_50.items() if k != "eq_series"},
-        },
-        "stock_swing_75": {
-            "label_zh": "正股碎股 75% + 美債 25% (24日輪動)",
-            **{k: v for k, v in st_75.items() if k != "eq_series"},
-        },
+        "single_leg_call": sl_call,
+        "stock_swing_50": st_50,
+        "stock_swing_75": st_75,
     }
 
     return {
@@ -1540,24 +1679,46 @@ def build_live_stock_sleeve(
     max_positions: int = 6,
     max_sector: int = 2,
     max_corr: float = 0.78,
-    hold_days: int = 24,
+    hold_days: int | None = None,
 ) -> dict[str, Any]:
-    """Selects diversified fractional-stock BULL_ALPHA leaders (zero Theta, zero option spread) for Dual-Track 50/25/25 & Stock 75/0/25 modes."""
+    """Selects diversified fractional-stock BULL_ALPHA leaders (zero Theta, zero option spread):
+    - P0 #1: Avoids stocks reporting earnings within `hold_days` (24d); if fallback needed, tags `pre_earnings_exit_date`.
+    - P0 #1: Automatically halves stock sleeve exposure (`regime_scale = 0.50`) during `RISK_OFF`.
+    """
     pf_cfg = settings.get("portfolio", {})
     ref_cap = float(pf_cfg.get("reference_capital_usd", 8000.0))
-    sleeve_budget_50 = round(ref_cap * 0.50, 2)
+    hold_d = int(hold_days if hold_days is not None else pf_cfg.get("stock_hold_days", 24))
+    earn_buf_d = int(pf_cfg.get("stock_earnings_buffer_days", hold_d))
+    risk_off_scale = float(pf_cfg.get("stock_risk_off_scale", 0.50))
     block_rate_sens = bool(pf_cfg.get("block_rate_sensitive_bull_on_shock", True))
 
     regime = evaluate_live_macro_regime(storage)
+    us_regime = str(regime.get("us_regime", "NEUTRAL_CHOP"))
     rate_regime = str(regime.get("rate_regime", "RATE_STABLE"))
+    regime_scale = risk_off_scale if us_regime == "RISK_OFF" else 1.0
+    eff_max_pos = max(2, int(round(max_positions * regime_scale)))
+    sleeve_budget_50 = round(ref_cap * 0.50 * regime_scale, 2)
 
+    empty_out = {
+        "hold_days": hold_d,
+        "exit_review_date": "",
+        "us_regime": us_regime,
+        "rate_regime": rate_regime,
+        "regime_scale": regime_scale,
+        "effective_dual_stock_pct": round(50.0 * regime_scale, 1),
+        "effective_stock75_pct": round(75.0 * regime_scale, 1),
+        "blocked_rate_shock": [],
+        "blocked_earnings_window": [],
+        "count": 0,
+        "allocations": [],
+    }
     sc_path = resolve_path(settings, "screening_dir") / f"screening_full_{run_date}.csv"
     if not sc_path.exists():
-        return {"hold_days": hold_days, "exit_review_date": "", "rate_regime": rate_regime, "blocked_rate_shock": [], "count": 0, "allocations": []}
+        return empty_out
 
     sc_df = pd.read_csv(sc_path)
     if sc_df.empty or "inst_action" not in sc_df.columns:
-        return {"hold_days": hold_days, "exit_review_date": "", "rate_regime": rate_regime, "blocked_rate_shock": [], "count": 0, "allocations": []}
+        return empty_out
 
     bulls = sc_df[sc_df["inst_action"].astype(str) == "BULL_ALPHA"].copy()
     bulls = bulls.sort_values(["alpha_percentile", "rs_rating"], ascending=[False, False])
@@ -1572,41 +1733,87 @@ def build_live_stock_sleeve(
     corr_mat = pd.DataFrame(ret_cols).dropna(how="all").fillna(0.0).tail(60).corr() if ret_cols else pd.DataFrame()
 
     try:
-        review_dt = (datetime.strptime(run_date[:10], "%Y-%m-%d") + timedelta(days=hold_days)).strftime("%Y-%m-%d")
+        base_dt = datetime.strptime(run_date[:10], "%Y-%m-%d")
+        review_dt = (base_dt + timedelta(days=hold_d)).strftime("%Y-%m-%d")
     except ValueError:
+        base_dt = datetime.now()
         review_dt = run_date
+
+    # Partition into clean (no earnings in 24d window) vs pre-earnings fallback (8..24d)
+    clean_rows: list[pd.Series] = []
+    earn_window_rows: list[pd.Series] = []
+    blocked_earn: list[str] = []
+    for _, row in bulls.iterrows():
+        is_etf = bool(row.get("is_etf", False)) or ("ETF" in str(row.get("sector", "")).upper())
+        dte_raw = row.get("days_to_earnings")
+        ne_raw = str(row.get("next_earnings_date") or "")[:10]
+        dte_val: int | None = None
+        if not is_etf and pd.notna(dte_raw):
+            try:
+                dte_val = int(round(float(dte_raw)))
+            except (TypeError, ValueError):
+                dte_val = None
+        elif not is_etf and len(ne_raw) == 10 and ne_raw != "None":
+            try:
+                dte_val = (datetime.strptime(ne_raw, "%Y-%m-%d") - base_dt).days
+            except ValueError:
+                dte_val = None
+
+        if dte_val is not None and 0 <= dte_val <= earn_buf_d:
+            earn_window_rows.append(row)
+        else:
+            clean_rows.append(row)
 
     chosen: list[dict[str, Any]] = []
     blocked_rate: list[str] = []
     sec_counts: dict[str, int] = {}
 
-    for _, row in bulls.iterrows():
-        if len(chosen) >= max_positions:
-            break
+    def _try_add(row: pd.Series, earn_in_win: bool) -> None:
         sym = str(row["symbol"])
+        if len(chosen) >= eff_max_pos:
+            if earn_in_win:
+                blocked_earn.append(sym)
+            return
         sec = str(row.get("sector") or "Other")
         is_rs = (sym.upper() in RATE_SENSITIVE_SYMBOLS) or (sec in RATE_SENSITIVE_SECTORS)
         if block_rate_sens and rate_regime == "RATE_SHOCK_UP" and is_rs:
-            blocked_rate.append(sym)
-            continue
+            if sym not in blocked_rate:
+                blocked_rate.append(sym)
+            return
         if sec_counts.get(sec, 0) >= max_sector:
-            continue
+            return
         if not corr_mat.empty and sym in corr_mat.index:
             too_corr = any(
                 (prev["symbol"] in corr_mat.columns and pd.notna(corr_mat.loc[sym, prev["symbol"]]) and float(corr_mat.loc[sym, prev["symbol"]]) > max_corr)
                 for prev in chosen
             )
             if too_corr:
-                continue
+                return
 
         spot = float(row.get("close") or 0.0)
         if spot <= 0:
-            continue
+            return
         ma50 = float(row["ma50"]) if pd.notna(row.get("ma50")) else None
         ma200 = float(row["ma200"]) if pd.notna(row.get("ma200")) else None
         sl_cands = [x for x in (ma200, spot * 0.93) if x is not None and 0 < x < spot * 0.995]
         stock_sl = round(max(sl_cands), 2) if sl_cands else round(spot * 0.94, 2)
         sl_pct = round(((stock_sl - spot) / spot) * 100.0, 1)
+
+        ne_str = str(row.get("next_earnings_date") or "")[:10]
+        if ne_str in ("None", "nan", "NaT"):
+            ne_str = ""
+        pre_earn_exit = ""
+        earn_warn_zh = ""
+        eff_review = review_dt
+        if earn_in_win and len(ne_str) == 10:
+            try:
+                pe_dt = datetime.strptime(ne_str, "%Y-%m-%d") - timedelta(days=2)
+                pre_earn_exit = pe_dt.strftime("%Y-%m-%d")
+                if pre_earn_exit < eff_review:
+                    eff_review = pre_earn_exit
+                earn_warn_zh = f"財報 {ne_str}（建議 {pre_earn_exit} 前先平避跳空）"
+            except ValueError:
+                earn_warn_zh = f"24日內有財報 {ne_str}"
 
         chosen.append({
             "symbol": sym,
@@ -1621,11 +1828,24 @@ def build_live_stock_sleeve(
             "rsi14": round(float(row.get("rsi14") or 50.0), 1),
             "stock_sl": stock_sl,
             "sl_pct": sl_pct,
-            "hold_days": hold_days,
-            "exit_review_date": review_dt,
+            "hold_days": hold_d,
+            "exit_review_date": eff_review,
             "rate_sensitive": is_rs,
+            "earnings_in_window": earn_in_win,
+            "next_earnings_date": ne_str or None,
+            "pre_earnings_exit_date": pre_earn_exit or None,
+            "earnings_warning_zh": earn_warn_zh,
         })
         sec_counts[sec] = sec_counts.get(sec, 0) + 1
+
+    # Always prioritize earnings-clean leaders first; record skipped pre-earnings stocks clearly!
+    for r_clean in clean_rows:
+        _try_add(r_clean, earn_in_win=False)
+    for r_earn in earn_window_rows:
+        if len(chosen) < eff_max_pos:
+            _try_add(r_earn, earn_in_win=True)
+        else:
+            blocked_earn.append(str(r_earn["symbol"]))
 
     n_pick = len(chosen)
     if n_pick > 0:
@@ -1637,10 +1857,15 @@ def build_live_stock_sleeve(
             item["est_shares_dual50"] = round(ticket_50 / item["spot"], 4)
 
     return {
-        "hold_days": hold_days,
+        "hold_days": hold_d,
         "exit_review_date": review_dt,
+        "us_regime": us_regime,
         "rate_regime": rate_regime,
+        "regime_scale": regime_scale,
+        "effective_dual_stock_pct": round(50.0 * regime_scale, 1),
+        "effective_stock75_pct": round(75.0 * regime_scale, 1),
         "blocked_rate_shock": blocked_rate,
+        "blocked_earnings_window": blocked_earn,
         "count": n_pick,
         "allocations": chosen,
     }

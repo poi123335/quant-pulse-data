@@ -65,15 +65,22 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class QuantJsBridge(
-  private val jsonProvider: () -> String,
+  private val repo: DataRepository,
   private val webViewProvider: () -> WebView?,
   private val scope: CoroutineScope,
+  private val onPositionsSynced: () -> Unit,
 ) {
   @JavascriptInterface
-  fun getDashboardJson(): String = jsonProvider()
+  fun getDashboardJson(): String = repo.loadCurrentDashboardJson()
 
   @JavascriptInterface
   fun hasLiveChartBridge(): Boolean = true
+
+  @JavascriptInterface
+  fun syncTrackedPositions(stocksJson: String, optionsJson: String) {
+    repo.saveMirroredPositions(stocksJson, optionsJson)
+    onPositionsSynced()
+  }
 
   @JavascriptInterface
   fun searchSymbolsAsync(reqId: Int, query: String) {
@@ -178,15 +185,17 @@ fun QuantPulseAppScreen(repo: DataRepository) {
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Column(modifier = Modifier.weight(1f)) {
+        val verTag = summary?.appVersion ?: "v5.6"
         Text(
-          text = "QuantPulse ✨ 美股槓鈴",
+          text = "QuantPulse ✨ 雙軌 $verTag",
           color = Color(0xFFFDF4FF),
           fontSize = 15.sp,
           fontWeight = FontWeight.Bold,
         )
         val subText = summary?.let {
           val src = if (it.fromRemote) "GitHub" else "本機"
-          "${it.runDate} · ${it.regimeShort} · 多${it.bullSymbols.size}/空${it.bearSymbols.size} ($src)"
+          val rateWarn = if (it.rateRegime == "RATE_SHOCK_UP" || it.fomcWindow) " · ⚠️債息" else ""
+          "${it.runDate} · ${it.regimeShort} · 正股${it.stockSleeveSymbols.size}/T1:${it.tier1Count}$rateWarn ($src)"
         } ?: "載入中..."
         Text(
           text = subText,
@@ -228,10 +237,11 @@ fun QuantPulseAppScreen(repo: DataRepository) {
 
         TextButton(
           onClick = {
-            val cur = summary ?: runCatching { repo.parseSummaryFromCurrent() }.getOrNull()
+            val cur = runCatching { repo.parseSummaryFromCurrent() }.getOrNull() ?: summary
             if (cur != null) {
+              summary = cur
               val ok = AlertNotifier.notifySummary(context, cur, isManualTest = true)
-              val msg = if (ok) "已發送測試推送通知！" else "請先允許應用程式通知權限"
+              val msg = if (ok) "已發送雙軌速報與持倉檢查通知！" else "請先允許應用程式通知權限"
               Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
           },
@@ -266,9 +276,14 @@ fun QuantPulseAppScreen(repo: DataRepository) {
             webChromeClient = WebChromeClient()
             addJavascriptInterface(
               QuantJsBridge(
-                jsonProvider = { repo.loadCurrentDashboardJson() },
+                repo = repo,
                 webViewProvider = { webViewRef },
                 scope = scope,
+                onPositionsSynced = {
+                  webViewRef?.post {
+                    runCatching { repo.parseSummaryFromCurrent() }.getOrNull()?.let { summary = it }
+                  }
+                },
               ),
               "QuantBridge",
             )

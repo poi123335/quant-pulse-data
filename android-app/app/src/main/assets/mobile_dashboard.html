@@ -308,7 +308,7 @@
     <header style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span style="font-size:20px;font-weight:900;background:linear-gradient(135deg,#7c3aed,#ec4899,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">QuantPulse</span>
-        <span id="datePill" class="badge badge-soft mono">Live Sync · v5.5</span>
+        <span id="datePill" class="badge badge-soft mono">Live Sync · v5.6</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="themeToggleBtn" class="pill-btn" title="切換亮彩／夜霓主題">☀️ 亮彩模式</button>
@@ -458,19 +458,21 @@
       </details>
     </section>
 
-    <!-- TAB 3: Persistent TIER_1 & TIER_2 Recommendation History -->
+    <!-- TAB 3: Persistent Dual-Track Stock & Option Recommendation History -->
     <section id="tab-history" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:12px;">
       <div class="glass-card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
-            <h2 style="margin:0;font-size:16px;font-weight:800;">📜 歷史推薦組合紀錄（TIER_1 &amp; TIER_2）</h2>
-            <p id="histSummarySub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);">自動追蹤每次版本、組合、止盈止蝕、當時債息／議息倒數及現價表現。</p>
+            <h2 style="margin:0;font-size:16px;font-weight:800;">📜 歷史推薦與實盤勝率追蹤（雙軌正股 &amp; 期權）</h2>
+            <p id="histSummarySub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);">自動追蹤每次版本、雙軌正股與期權組合、止盈止蝕、當時債息／議息倒數及現價表現。</p>
           </div>
-          <input id="histSearchInput" type="text" placeholder="搜尋代號 (如 HD / NKE)" style="width:165px;" />
+          <input id="histSearchInput" type="text" placeholder="搜尋代號 (如 MA / HD)" style="width:165px;" />
         </div>
+        <div id="histStatsGrid" class="grid-4"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;" id="histFilterBar">
           <button data-hf="ALL" class="pill-btn active hist-filter-btn">全部</button>
-          <button data-hf="BASKET" class="pill-btn hist-filter-btn">🎯 籃子精選</button>
+          <button data-hf="STOCK_CORE" class="pill-btn hist-filter-btn">📈 雙軌正股</button>
+          <button data-hf="BASKET" class="pill-btn hist-filter-btn">🎯 期權入籃</button>
           <button data-hf="TIER_1" class="pill-btn hist-filter-btn">⭐ TIER_1</button>
           <button data-hf="TIER_2" class="pill-btn hist-filter-btn">👀 TIER_2</button>
           <button data-hf="SL_BROKEN" class="pill-btn hist-filter-btn">🛑 已破止蝕</button>
@@ -722,7 +724,48 @@
       document.getElementById("positionsCard").scrollIntoView({ behavior: "smooth", block: "start" });
     });
 
-    // Dual-Track Position Trackers (Options key preserved verbatim; Stocks use isolated key!)
+    // Dual-Track Position Trackers (Options key preserved verbatim; Stocks use isolated key; syncs with Android Bridge!)
+    let editingPosKey = null;
+    function syncNativeTrackedPositions() {
+      try {
+        if (window.QuantBridge && typeof window.QuantBridge.syncTrackedPositions === "function") {
+          window.QuantBridge.syncTrackedPositions(
+            JSON.stringify(loadStockPositions()),
+            JSON.stringify(loadSavedPositions())
+          );
+        }
+      } catch (e) {}
+    }
+    function normCdfJs(x) {
+      const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x) / Math.SQRT2;
+      const t = 1.0 / (1.0 + p * ax);
+      const y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-ax * ax);
+      return 0.5 * (1.0 + sign * y);
+    }
+    function bsOptJs(spot, strike, tY, iv, r, q, isCall) {
+      if (tY <= 1e-5) return isCall ? Math.max(0, spot - strike) : Math.max(0, strike - spot);
+      const sig = Math.max(0.08, Math.min(1.8, iv || 0.28));
+      const vs = sig * Math.sqrt(tY);
+      const d1 = (Math.log(Math.max(spot, 0.01) / Math.max(strike, 0.01)) + (r - q + 0.5 * sig * sig) * tY) / vs;
+      const d2 = d1 - vs;
+      const dq = Math.exp(-q * tY), dr = Math.exp(-r * tY);
+      return isCall
+        ? Math.max(0, spot * dq * normCdfJs(d1) - strike * dr * normCdfJs(d2))
+        : Math.max(0, strike * dr * normCdfJs(-d2) - spot * dq * normCdfJs(-d1));
+    }
+    function bsVerticalJs(spot, kLong, kShort, tY, iv, isBull) {
+      const w = Math.abs(kShort - kLong);
+      const vl = bsOptJs(spot, kLong, tY, iv, 0.043, 0.008, isBull);
+      const vs = bsOptJs(spot, kShort, tY, iv, 0.043, 0.008, isBull);
+      return Math.max(0, Math.min(w, vl - vs));
+    }
+    function addDaysIso(isoStr, addD) {
+      const d = new Date((isoStr || new Date().toISOString().slice(0, 10)) + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() + addD);
+      return d.toISOString().slice(0, 10);
+    }
     function loadSavedPositions() {
       try {
         const raw = localStorage.getItem(POS_STORAGE_KEY);
@@ -731,6 +774,7 @@
     }
     function savePositions(list) {
       try { localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+      syncNativeTrackedPositions();
       renderPositionTracker();
     }
     function loadStockPositions() {
@@ -741,6 +785,7 @@
     }
     function saveStockPositions(list) {
       try { localStorage.setItem(STOCK_POS_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
+      syncNativeTrackedPositions();
       renderPositionTracker();
     }
     function addTrackedPosition(p) {
@@ -767,6 +812,19 @@
       }
       saveStockPositions(list);
     }
+    function extendStockLeader24d(key) {
+      const today = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
+      const list = loadStockPositions();
+      const hit = list.find(x => x.key === key);
+      if (hit) {
+        hit.exit_review_date = addDaysIso(today, 24);
+        const liveSleeve = ((STOCK_SLEEVE && STOCK_SLEEVE.allocations) || []).find(a => a.symbol === hit.symbol);
+        if (liveSleeve && liveSleeve.stock_sl) {
+          hit.stock_sl = Math.max(Number(hit.stock_sl || 0), Number(liveSleeve.stock_sl));
+        }
+        saveStockPositions(list);
+      }
+    }
     function removeTrackedPosition(key) {
       savePositions(loadSavedPositions().filter(x => x.key !== key));
     }
@@ -787,28 +845,56 @@
       const pnlPct = cost > 0 ? (pnlUsd / cost) * 100 : 0;
       const remD = pos.exit_review_date ? daysBetween(today, pos.exit_review_date) : 24;
       const sl = Number(pos.stock_sl || 0);
+      const activeLeaders = new Set(((STOCK_SLEEVE && STOCK_SLEEVE.allocations) || []).map(a => a.symbol));
+      const stillLeader = activeLeaders.has(pos.symbol);
       if (sl > 0 && liveSpot <= sl) {
-        return { level: "SL", cls: "badge-bear", tag: "🛑 破位止蝕", pnlUsd, pnlPct, liveSpot, msg: `現價 $${fmt(liveSpot)} 已收穿止蝕位 $${fmt(sl)}，留意紀律離場` };
+        return { level: "SL", cls: "badge-bear", tag: "🛑 破位止蝕", pnlUsd, pnlPct, liveSpot, canExtend: false, msg: `現價 $${fmt(liveSpot)} 已收穿止蝕位 $${fmt(sl)}，留意紀律離場` };
       }
       if (remD <= 0) {
-        return { level: "ROTATE", cls: "badge-warn", tag: "⏰ 24日輪動", pnlUsd, pnlPct, liveSpot, msg: `已達 24 日輪動檢視日，檢查是否換股至最新強勢領漲股` };
+        if (stillLeader) {
+          return { level: "HOLD_LEADER", cls: "badge-bull", tag: "✅ 強勢榜 · 免賣續抱", pnlUsd, pnlPct, liveSpot, canExtend: true, msg: `已滿 24 日但 ${pos.symbol} 仍在雙軌強勢榜，免賣慳差價！可點「順延24日」更新止蝕與檢視日` };
+        }
+        return { level: "ROTATE", cls: "badge-warn", tag: "⏰ 跌出榜 · 換股輪動", pnlUsd, pnlPct, liveSpot, canExtend: false, msg: `已滿 24 日且已跌出最新強勢精選榜，建議平倉換入新領漲股` };
       }
-      return { level: "HOLD", cls: "badge-bull", tag: `持有 · 剩 ${remD}D 輪動`, pnlUsd, pnlPct, liveSpot, msg: `現價 $${fmt(liveSpot)} · 止蝕參考 $${fmt(sl)} · 換股日 ${pos.exit_review_date || '—'}` };
+      return { level: "HOLD", cls: "badge-bull", tag: `持有 · 剩 ${remD}D${stillLeader ? ' · 在榜' : ''}`, pnlUsd, pnlPct, liveSpot, canExtend: false, msg: `現價 $${fmt(liveSpot)} · 止蝕 $${fmt(sl)} · 檢視日 ${pos.exit_review_date || '—'}` };
     }
     function evalPos(pos) {
       const today = (DATA.run_date && DATA.run_date.length === 10) ? DATA.run_date : new Date().toISOString().slice(0, 10);
       const row = ROWS.find(x => x.s === pos.symbol);
-      const liveSpot = row ? row.c : pos.entry_spot;
+      const liveSpot = row ? Number(row.c) : Number(pos.entry_spot || 0);
       const remDte = daysBetween(today, pos.expiry);
       const isBull = pos.opt_type === "CALL";
-      if (remDte <= 0) return { level: "URGENT", cls: "badge-bear", tag: "已到期", msg: `請核對結算並移除`, liveSpot };
-      if ((isBull && liveSpot >= pos.short_strike * 0.996) || (!isBull && liveSpot <= pos.short_strike * 1.004)) {
-        return { level: "TP", cls: "badge-bull", tag: "🎉 達標止盈", msg: `現價 $${fmt(liveSpot)} 已到目標位 $${pos.short_strike}，留意 GTC $${pos.gtc_tp_sh} 止盈！`, liveSpot };
+      const qty = Number(pos.qty || 1);
+      const entrySh = Number(pos.entry_debit_sh || 0);
+
+      // Live option spread valuation: prefer exact live contract match in OPTIONS, else BS vertical mark
+      const exactOpt = OPTIONS.find(o =>
+        o.symbol === pos.symbol && o.expiry === pos.expiry && o.primary_opt_type === pos.opt_type &&
+        Math.abs(Number(o.primary_long_strike) - Number(pos.long_strike)) < 0.01 &&
+        Math.abs(Number(o.primary_short_strike) - Number(pos.short_strike)) < 0.01
+      );
+      const symOpt = OPTIONS.find(o => o.symbol === pos.symbol);
+      const ivEst = symOpt && symOpt.iv_pct ? Number(symOpt.iv_pct) / 100.0 : (row && row.hv20 ? Number(row.hv20) / 100.0 : 0.28);
+      const estSh = exactOpt && exactOpt.primary_debit_sh
+        ? Number(exactOpt.primary_debit_sh)
+        : bsVerticalJs(liveSpot, Number(pos.long_strike), Number(pos.short_strike), Math.max(0, remDte) / 365.0, ivEst, isBull);
+      const pnlUsd = entrySh > 0 ? ((estSh - entrySh) * 100.0 - 2.60) * qty : 0;
+      const pnlPct = entrySh > 0 ? ((estSh - entrySh) / entrySh) * 100.0 : 0;
+      const slSh = Number(pos.gtc_sl_sh || (entrySh * 0.60));
+      const stkSl = Number(pos.stock_sl || 0);
+      const stkSlBroken = stkSl > 0 && ((isBull && liveSpot <= stkSl) || (!isBull && liveSpot >= stkSl));
+
+      if (remDte <= 0) return { level: "URGENT", cls: "badge-bear", tag: "已到期", estSh, pnlUsd, pnlPct, msg: `請核對結算並移除`, liveSpot };
+      if ((isBull && liveSpot >= pos.short_strike * 0.996) || (!isBull && liveSpot <= pos.short_strike * 1.004) || (pos.gtc_tp_sh && estSh >= Number(pos.gtc_tp_sh) * 0.99)) {
+        return { level: "TP", cls: "badge-bull", tag: "🎉 達標止盈", estSh, pnlUsd, pnlPct, msg: `現價 $${fmt(liveSpot)} · 估價 $${fmt(estSh)} 已達 GTC 止盈 $${pos.gtc_tp_sh} 區間！`, liveSpot };
+      }
+      if (stkSlBroken || (slSh > 0 && estSh <= slSh)) {
+        return { level: "SL", cls: "badge-bear", tag: "🛑 收市止蝕警戒", estSh, pnlUsd, pnlPct, msg: `現價 $${fmt(liveSpot)}${stkSl > 0 ? ' (正股止蝕 $' + fmt(stkSl) + ')' : ''} · 期權估價 $${fmt(estSh)} ≤ 止蝕參考 $${fmt(slSh)}`, liveSpot };
       }
       if (remDte <= 14) {
-        return { level: "ROLL", cls: "badge-warn", tag: `剩 ${remDte} 日換月`, msg: `已進入 14 日內，考慮平倉收返殘值或換下月`, liveSpot };
+        return { level: "ROLL", cls: "badge-warn", tag: `剩 ${remDte} 日換月`, estSh, pnlUsd, pnlPct, msg: `已進入 14 日內（估價 $${fmt(estSh)}），考慮平倉收返殘值或換下月`, liveSpot };
       }
-      return { level: "HOLD", cls: "badge-soft", tag: `安心持有 ${remDte}D`, msg: `現價 $${fmt(liveSpot)} · 續掛 GTC 止盈 $${pos.gtc_tp_sh}`, liveSpot };
+      return { level: "HOLD", cls: "badge-soft", tag: `安心持有 ${remDte}D`, estSh, pnlUsd, pnlPct, msg: `正股 $${fmt(liveSpot)} · 期權估價 $${fmt(estSh)} · 續掛 GTC 止盈 $${pos.gtc_tp_sh}`, liveSpot };
     }
 
     function renderPositionTracker() {
@@ -825,7 +911,7 @@
       const stkEvals = stkList.map(p => ({ p, ev: evalStockPos(p) }));
       const optEvals = optList.map(p => ({ p, ev: evalPos(p) }));
       const alerts = [
-        ...stkEvals.filter(x => x.ev.level !== "HOLD").map(x => `${x.p.symbol}(正股)[${x.ev.tag}]`),
+        ...stkEvals.filter(x => x.ev.level !== "HOLD" && x.ev.level !== "HOLD_LEADER").map(x => `${x.p.symbol}(正股)[${x.ev.tag}]`),
         ...optEvals.filter(x => x.ev.level !== "HOLD").map(x => `${x.p.symbol}(期權)[${x.ev.tag}]`),
       ];
       if (alerts.length) {
@@ -836,40 +922,124 @@
       }
 
       if (!stkList.length) {
-        stkWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有正股碎股持倉～按上方 <b>「⚡ 一鍵全記正股」</b> 或單卡 <b>「＋記正股」</b> 即會自動追蹤浮動盈虧同 24 日輪動！</div>`;
+        stkWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有正股碎股持倉～按上方 <b>「⚡ 一鍵全記正股」</b> 或單卡 <b>「＋記正股」</b> 即會自動追蹤浮動盈虧、止蝕同 24 日強勢續抱！</div>`;
       } else {
-        stkWrap.innerHTML = stkEvals.map(({ p, ev }) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
-            <div style="display:flex;flex-direction:column;gap:3px;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
-                <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
-                <span class="mono" style="font-size:12px;color:var(--ink-muted);">${fmt(p.shares, 4)} 股 · 成本 $${fmt(p.cost_usd, 0)} (@$${fmt(p.entry_price)})</span>
-                <span class="mono" style="font-size:12px;font-weight:800;color:${ev.pnlUsd >= 0 ? 'var(--mint)' : 'var(--bear)'};">${ev.pnlUsd >= 0 ? '+' : ''}$${fmt(ev.pnlUsd, 1)} (${ev.pnlPct >= 0 ? '+' : ''}${fmt(ev.pnlPct, 2)}%)</span>
+        stkWrap.innerHTML = stkEvals.map(({ p, ev }) => {
+          const isEd = editingPosKey === p.key;
+          const edRow = isEd ? `
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);font-size:11px;">
+              <span>股數 <input type="number" step="0.0001" class="mono ed-stk-sh" value="${p.shares}" style="width:76px;padding:3px 6px;" /></span>
+              <span>買入價 $ <input type="number" step="0.01" class="mono ed-stk-px" value="${p.entry_price}" style="width:76px;padding:3px 6px;" /></span>
+              <span>止蝕 $ <input type="number" step="0.01" class="mono ed-stk-sl" value="${p.stock_sl || ''}" style="width:76px;padding:3px 6px;" /></span>
+              <button data-sv-stk="${escHtml(p.key)}" class="grad-btn sv-stk-btn" style="padding:4px 10px;font-size:11px;">儲存</button>
+              <button class="pill-btn cancel-ed-btn" style="padding:4px 9px;font-size:11px;">取消</button>
+            </div>` : "";
+          return `
+          <div style="display:flex;flex-direction:column;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
+                  <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
+                  <span class="mono" style="font-size:12px;color:var(--ink-muted);">${fmt(p.shares, 4)} 股 · 成本 $${fmt(p.cost_usd, 0)} (@$${fmt(p.entry_price)})</span>
+                  <span class="mono" style="font-size:12px;font-weight:800;color:${ev.pnlUsd >= 0 ? 'var(--mint)' : 'var(--bear)'};">${ev.pnlUsd >= 0 ? '+' : ''}$${fmt(ev.pnlUsd, 1)} (${ev.pnlPct >= 0 ? '+' : ''}${fmt(ev.pnlPct, 2)}%)</span>
+                </div>
+                <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
               </div>
-              <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                ${ev.canExtend ? `<button data-ext-stk="${escHtml(p.key)}" class="grad-btn ext-stk-btn" style="padding:4px 10px;font-size:11px;">順延24日</button>` : ''}
+                <button data-ed="${escHtml(p.key)}" class="pill-btn ed-pos-btn" style="font-size:11px;padding:4px 9px;">✏️ 改倉</button>
+                <button data-rm-stk="${escHtml(p.key)}" class="pill-btn rm-stk-btn" style="font-size:11px;padding:4px 9px;">移除</button>
+              </div>
             </div>
-            <button data-rm-stk="${escHtml(p.key)}" class="pill-btn rm-stk-btn">移除</button>
-          </div>`).join("");
+            ${edRow}
+          </div>`;
+        }).join("");
         stkWrap.querySelectorAll(".rm-stk-btn").forEach(btn => btn.addEventListener("click", () => removeStockPosition(btn.dataset.rmStk)));
+        stkWrap.querySelectorAll(".ext-stk-btn").forEach(btn => btn.addEventListener("click", () => extendStockLeader24d(btn.dataset.extStk)));
+        stkWrap.querySelectorAll(".ed-pos-btn").forEach(btn => btn.addEventListener("click", () => {
+          editingPosKey = (editingPosKey === btn.dataset.ed) ? null : btn.dataset.ed;
+          renderPositionTracker();
+        }));
+        stkWrap.querySelectorAll(".cancel-ed-btn").forEach(btn => btn.addEventListener("click", () => { editingPosKey = null; renderPositionTracker(); }));
+        stkWrap.querySelectorAll(".sv-stk-btn").forEach(btn => btn.addEventListener("click", () => {
+          const box = btn.closest("div");
+          const sh = Math.max(0.0001, Number(box.querySelector(".ed-stk-sh").value) || 0);
+          const px = Math.max(0.01, Number(box.querySelector(".ed-stk-px").value) || 0);
+          const sl = Number(box.querySelector(".ed-stk-sl").value) || 0;
+          const list = loadStockPositions();
+          const hit = list.find(x => x.key === btn.dataset.svStk);
+          if (hit && sh > 0 && px > 0) {
+            hit.shares = Math.round(sh * 10000) / 10000;
+            hit.entry_price = Math.round(px * 100) / 100;
+            hit.cost_usd = Math.round(sh * px * 100) / 100;
+            if (sl > 0) hit.stock_sl = Math.round(sl * 100) / 100;
+          }
+          editingPosKey = null;
+          saveStockPositions(list);
+        }));
       }
 
       if (!optList.length) {
-        optWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有期權價差持倉～見到心水推薦按 <b>「＋記倉」</b>，小脈自動幫你盯止盈同換月！</div>`;
+        optWrap.innerHTML = `<div style="font-size:12px;color:var(--ink-muted);padding:9px 11px;border-radius:12px;background:var(--surface-soft);">未有期權價差持倉～見到心水推薦按 <b>「＋記倉」</b>，小脈自動幫你估算期權浮動盈虧、盯止盈止蝕同換月！</div>`;
       } else {
-        optWrap.innerHTML = optEvals.map(({ p, ev }) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
-            <div style="display:flex;flex-direction:column;gap:3px;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
-                <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
-                <span class="mono" style="font-size:12px;color:var(--ink-muted);">${p.qty}張 · $${p.long_strike}/${p.short_strike}${p.opt_type[0]} · ${escHtml(p.expiry)}</span>
+        optWrap.innerHTML = optEvals.map(({ p, ev }) => {
+          const isEd = editingPosKey === p.key;
+          const edRow = isEd ? `
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);font-size:11px;">
+              <span>張數 <input type="number" step="1" min="1" class="mono ed-opt-qty" value="${p.qty || 1}" style="width:54px;padding:3px 6px;" /></span>
+              <span>開倉 $/股 <input type="number" step="0.01" class="mono ed-opt-dr" value="${p.entry_debit_sh || ''}" style="width:68px;padding:3px 6px;" /></span>
+              <span>止盈 $/股 <input type="number" step="0.01" class="mono ed-opt-tp" value="${p.gtc_tp_sh || ''}" style="width:68px;padding:3px 6px;" /></span>
+              <span>正股止蝕 $ <input type="number" step="0.01" class="mono ed-opt-sl" value="${p.stock_sl || ''}" style="width:74px;padding:3px 6px;" /></span>
+              <button data-sv-opt="${escHtml(p.key)}" class="grad-btn sv-opt-btn" style="padding:4px 10px;font-size:11px;">儲存</button>
+              <button class="pill-btn cancel-ed-btn" style="padding:4px 9px;font-size:11px;">取消</button>
+            </div>` : "";
+          return `
+          <div style="display:flex;flex-direction:column;padding:10px 13px;border-radius:14px;background:var(--surface-soft);border:1px solid var(--line);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="badge ${ev.cls}">${escHtml(ev.tag)}</span>
+                  <b class="mono" style="font-size:14px;">${escHtml(p.symbol)}</b>
+                  <span class="mono" style="font-size:12px;color:var(--ink-muted);">${p.qty}張 · $${p.long_strike}/${p.short_strike}${p.opt_type[0]} · @${fmt(p.entry_debit_sh)} · ${escHtml(p.expiry)}</span>
+                  <span class="mono" style="font-size:12px;font-weight:800;color:${ev.pnlUsd >= 0 ? 'var(--mint)' : 'var(--bear)'};">${ev.pnlUsd >= 0 ? '+' : ''}$${fmt(ev.pnlUsd, 1)} (${ev.pnlPct >= 0 ? '+' : ''}${fmt(ev.pnlPct, 1)}%)</span>
+                </div>
+                <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
               </div>
-              <div style="font-size:12px;color:var(--ink-muted);">${escHtml(ev.msg)}</div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button data-ed="${escHtml(p.key)}" class="pill-btn ed-opt-btn" style="font-size:11px;padding:4px 9px;">✏️ 改倉</button>
+                <button data-rm="${escHtml(p.key)}" class="pill-btn rm-pos-btn" style="font-size:11px;padding:4px 9px;">移除</button>
+              </div>
             </div>
-            <button data-rm="${escHtml(p.key)}" class="pill-btn rm-pos-btn">移除</button>
-          </div>`).join("");
+            ${edRow}
+          </div>`;
+        }).join("");
         optWrap.querySelectorAll(".rm-pos-btn").forEach(btn => btn.addEventListener("click", () => removeTrackedPosition(btn.dataset.rm)));
+        optWrap.querySelectorAll(".ed-opt-btn").forEach(btn => btn.addEventListener("click", () => {
+          editingPosKey = (editingPosKey === btn.dataset.ed) ? null : btn.dataset.ed;
+          renderPositionTracker();
+        }));
+        optWrap.querySelectorAll(".cancel-ed-btn").forEach(btn => btn.addEventListener("click", () => { editingPosKey = null; renderPositionTracker(); }));
+        optWrap.querySelectorAll(".sv-opt-btn").forEach(btn => btn.addEventListener("click", () => {
+          const box = btn.closest("div");
+          const qty = Math.max(1, Math.round(Number(box.querySelector(".ed-opt-qty").value) || 1));
+          const dr = Math.max(0.05, Number(box.querySelector(".ed-opt-dr").value) || 0);
+          const tp = Math.max(0.05, Number(box.querySelector(".ed-opt-tp").value) || 0);
+          const sl = Number(box.querySelector(".ed-opt-sl").value) || 0;
+          const list = loadSavedPositions();
+          const hit = list.find(x => x.key === btn.dataset.svOpt);
+          if (hit) {
+            hit.qty = qty;
+            if (dr > 0) {
+              hit.entry_debit_sh = Math.round(dr * 100) / 100;
+              hit.gtc_sl_sh = Math.round(dr * 0.60 * 100) / 100;
+            }
+            if (tp > 0) hit.gtc_tp_sh = Math.round(tp * 100) / 100;
+            if (sl > 0) hit.stock_sl = Math.round(sl * 100) / 100;
+          }
+          editingPosKey = null;
+          savePositions(list);
+        }));
       }
     }
     document.getElementById("clearStockPosBtn").addEventListener("click", () => saveStockPositions([]));
@@ -915,7 +1085,7 @@
       if (u === "RISK_ON") { b.className = "badge badge-bull"; b.textContent = "☀️ 多頭順風"; }
       else if (u === "RISK_OFF") { b.className = "badge badge-bear"; b.textContent = "☂️ 高波防禦"; }
       else { b.className = "badge badge-warn"; b.textContent = "🌤 震盪均衡"; }
-      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.5'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
+      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.6'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
       document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)} · 10Y ${fmt(reg.tnx_yield ?? 0, 2)}%`;
       const cashPct = fmt((TARGET_PORT && TARGET_PORT.cash_reserve_pct) ?? 100, 1);
       const speech = allocs.length
@@ -945,7 +1115,9 @@
     function computeFittedBasket() {
       const preset = ALLOC_PRESETS[allocMode] || ALLOC_PRESETS.dual;
       const userCap = Math.max(1000, Number(document.getElementById("portCapInput").value) || 8000);
-      const stockBudget = userCap * preset.stockPct;
+      const regScale = Number((STOCK_SLEEVE && STOCK_SLEEVE.regime_scale) ?? (REGIME.us_regime === "RISK_OFF" ? 0.50 : 1.0));
+      const effStockPct = preset.stockPct * regScale;
+      const stockBudget = userCap * effStockPct;
       const optBudget = userCap * preset.optPct;
 
       // Track A: Stock fractional leaders
@@ -961,7 +1133,7 @@
         });
       }
 
-      // Track B: v5.5 TIER_1 Option Debit Spreads
+      // Track B: v5.6 TIER_1 Option Debit Spreads
       const allocs = (TARGET_PORT && TARGET_PORT.allocations) || [];
       let usedOpt = 0, maxP = 0;
       const fitted = [];
@@ -979,7 +1151,7 @@
 
       const cashUsd = Math.max(0, userCap - usedStock - usedOpt);
       return {
-        preset, userCap, stockBudget, optBudget,
+        preset, regScale, effStockPct, userCap, stockBudget, optBudget,
         usedStock, stkFitted,
         usedOpt, maxP, fitted,
         cashUsd, cashPct: (cashUsd / userCap) * 100,
@@ -1034,9 +1206,12 @@
       } else {
         stkCard.classList.remove("hidden");
         const blkList = (STOCK_SLEEVE && STOCK_SLEEVE.blocked_rate_shock) || [];
-        const blkNote = blkList.length ? ` · 已因債息急升擋截 ${blkList.join("/")}` : "";
+        const earnSkip = (STOCK_SLEEVE && STOCK_SLEEVE.blocked_earnings_window) || [];
+        const roNote = f.regScale < 1.0 ? ` · 🛡️ Risk-Off 自動降倉至 ${Math.round(f.effStockPct * 100)}%` : "";
+        const blkNote = blkList.length ? ` · 債息擋截 ${blkList.join("/")}` : "";
+        const earnNote = earnSkip.length ? ` · 避開24日內財報 ${earnSkip.join("/")}` : "";
         document.getElementById("stockTrackSub").textContent =
-          `預算 $${fmt(f.stockBudget, 0)} (${Math.round(f.preset.stockPct * 100)}%) · ${f.stkFitted.length} 隻分散強勢股 · 24日輪動檢視 ${STOCK_SLEEVE.exit_review_date || '—'}${blkNote}`;
+          `預算 $${fmt(f.stockBudget, 0)} (${Math.round(f.effStockPct * 100)}%)${roNote} · ${f.stkFitted.length} 隻分散強勢股 · 24日強勢續抱檢視 ${STOCK_SLEEVE.exit_review_date || '—'}${blkNote}${earnNote}`;
         stkAllBtn.classList.toggle("hidden", f.stkFitted.length === 0);
         stkGrid.innerHTML = "";
         if (!f.stkFitted.length) {
@@ -1053,8 +1228,9 @@
                     <span class="badge badge-bull">📈 碎股多頭</span>
                     <b class="mono" style="font-size:17px;">${escHtml(s.symbol)}</b>
                     <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(s.spot)} · P${fmt(s.alpha_percentile, 0)} · RS${s.rs_rating}</span>
+                    ${s.earnings_in_window ? `<span class="badge badge-warn">⚠️ ${escHtml(s.earnings_warning_zh || '期內財報')}</span>` : ''}
                   </div>
-                  <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s.sector || '')} · 距 MA50 ${fmtSignedPct(s.pct_ma50, 1)} · 零 Theta</div>
+                  <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s.sector || '')} · 距 MA50 ${fmtSignedPct(s.pct_ma50, 1)} · 24日後仍在榜免賣續抱</div>
                 </div>
                 <button class="pill-btn stk-chart-btn" title="睇圖表">📈</button>
                 <button class="grad-btn track-stk-btn" style="padding:6px 11px;font-size:12px;">＋記正股</button>
@@ -1063,7 +1239,7 @@
                 <div class="stat-mini"><div style="color:var(--ink-muted);">建議投入</div><div class="mono" style="font-weight:800;font-size:13px;">$${fmt(s.allocUsd, 0)}</div></div>
                 <div class="stat-mini"><div style="color:var(--ink-muted);">參考碎股數</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--accent);">${fmt(s.allocShares, 3)} 股</div></div>
                 <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 收市止蝕</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">$${fmt(s.stock_sl)} (${fmt(s.sl_pct, 1)}%)</div></div>
-                <div class="stat-mini"><div style="color:var(--ink-muted);">⏰ 24日換股</div><div class="mono" style="font-weight:800;font-size:12px;">${(s.exit_review_date || '').slice(5)}</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">⏰ 檢視/續抱日</div><div class="mono" style="font-weight:800;font-size:12px;">${(s.exit_review_date || '').slice(5)}</div></div>
               </div>`;
             card.querySelector(".stk-chart-btn").addEventListener("click", () => openStockChart(s.symbol));
             card.querySelector(".track-stk-btn").addEventListener("click", () => {
@@ -1103,7 +1279,7 @@
                   <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
                   <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
                   <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
-                  <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.5')}</span>
+                  <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.6')}</span>
                   ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
                 </div>
                 <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
@@ -1121,7 +1297,7 @@
               symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
               long_strike: a.long_strike, short_strike: a.short_strike, opt_type: a.opt_type,
               qty: a.effQty, entry_debit_sh: a.entry_debit_sh, gtc_tp_sh: a.gtc_tp_sh,
-              gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot
+              gtc_sl_sh: a.gtc_sl_sh, entry_spot: a.spot, stock_sl: a.stock_sl
             });
           });
           grid.appendChild(card);
@@ -1236,7 +1412,7 @@
               symbol: o.symbol, strategy: o.rec_strategy, expiry: o.expiry, roll_exit_date: o.roll_exit_date,
               long_strike: o.primary_long_strike, short_strike: o.primary_short_strike, opt_type: o.primary_opt_type,
               qty: 1, entry_debit_sh: o.primary_debit_sh, gtc_tp_sh: o.primary_gtc_tp_sh,
-              gtc_sl_sh: o.primary_gtc_sl_sh, entry_spot: o.spot
+              gtc_sl_sh: o.primary_gtc_sl_sh, entry_spot: o.spot, stock_sl: o.stock_sl
             });
             setTab("today");
           });
@@ -2344,11 +2520,38 @@
     new ResizeObserver(drawTcChart).observe(document.getElementById("tcWrap"));
 
     let histFilter = "ALL";
+    function computeClientHistoryStats(listAll) {
+      const today = DATA.run_date || "";
+      const wrAvg = (arr) => {
+        if (!arr.length) return [0, 0, 0];
+        const m = arr.filter(x => (today && String(x.run_date || "") < today) || Math.abs(Number(x.dir_spot_pct || 0)) > 1e-6);
+        const sub = m.length ? m : arr;
+        const w = sub.filter(x => Number(x.dir_spot_pct || 0) > 0).length;
+        const a = sub.reduce((acc, x) => acc + Number(x.dir_spot_pct || 0), 0) / sub.length;
+        return [arr.length, (w / sub.length) * 100, a];
+      };
+      const t1Bull = listAll.filter(x => x.tier === "TIER_1" && x.payoff_type === "DEBIT_BULL");
+      const bask = listAll.filter(x => x.in_basket && x.tier === "TIER_1");
+      const stks = listAll.filter(x => x.tier === "STOCK_CORE" || x.asset_type === "STOCK");
+      const [tbN, tbWr, tbAvg] = wrAvg(t1Bull);
+      const [bkN, bkWr, bkAvg] = wrAvg(bask);
+      const [skN, skWr, skAvg] = wrAvg(stks);
+      return {
+        tier1_bull_count: tbN, tier1_bull_dir_win_rate_pct: tbWr, tier1_bull_avg_dir_pct: tbAvg,
+        basket_count: bkN, basket_dir_win_rate_pct: bkWr, basket_avg_dir_pct: bkAvg,
+        stock_count: skN, stock_win_rate_pct: skWr, stock_avg_ret_pct: skAvg,
+        target_hit_count: listAll.filter(x => x.status === "TARGET_HIT").length,
+        sl_broken_count: listAll.filter(x => x.status === "SL_BROKEN").length,
+      };
+    }
     function renderHistory() {
       const listAll = DATA.history || [];
+      const hs = DATA.history_stats || computeClientHistoryStats(listAll);
       const q = (document.getElementById("histSearchInput").value || "").trim().toLowerCase();
       const filt = listAll.filter(e => {
-        if (histFilter === "BASKET" && !e.in_basket) return false;
+        const isStk = e.tier === "STOCK_CORE" || e.asset_type === "STOCK";
+        if (histFilter === "STOCK_CORE" && !isStk) return false;
+        if (histFilter === "BASKET" && (!e.in_basket || isStk)) return false;
         if (histFilter === "TIER_1" && e.tier !== "TIER_1") return false;
         if (histFilter === "TIER_2" && e.tier !== "TIER_2") return false;
         if (histFilter === "SL_BROKEN" && e.status !== "SL_BROKEN") return false;
@@ -2356,23 +2559,45 @@
         if (q && !(String(e.symbol || "").toLowerCase().includes(q) || String(e.name || "").toLowerCase().includes(q) || String(e.git_commit || "").toLowerCase().includes(q))) return false;
         return true;
       });
+      const stkn = listAll.filter(x => x.tier === "STOCK_CORE" || x.asset_type === "STOCK").length;
       const t1n = listAll.filter(x => x.tier === "TIER_1").length;
       const t2n = listAll.filter(x => x.tier === "TIER_2").length;
       const hitn = listAll.filter(x => x.status === "TARGET_HIT").length;
       const sln = listAll.filter(x => x.status === "SL_BROKEN").length;
       document.getElementById("histSummarySub").textContent =
-        `共紀錄 ${listAll.length} 筆（TIER_1: ${t1n} · TIER_2: ${t2n} · 達標: ${hitn} · 破止蝕: ${sln}）`;
+        `共紀錄 ${listAll.length} 筆（正股: ${stkn} · TIER_1: ${t1n} · TIER_2: ${t2n} · 達標: ${hitn} · 破止蝕: ${sln}）`;
+
+      const statsEl = document.getElementById("histStatsGrid");
+      if (statsEl) {
+        const stkNewOnly = (hs.stock_count ?? 0) > 0 && Math.abs(Number(hs.stock_win_rate_pct || 0)) < 1e-6 && Math.abs(Number(hs.stock_avg_ret_pct || 0)) < 1e-6;
+        const stkValTxt = stkNewOnly ? "首日建檔" : `${fmt(hs.stock_win_rate_pct ?? 0, 1)}%`;
+        const stkSubTxt = stkNewOnly ? `${hs.stock_count} 隻 · 下交易日計勝率` : `${hs.stock_count ?? 0} 筆 · 均 ${fmtSignedPct(hs.stock_avg_ret_pct ?? 0, 2)}`;
+        statsEl.innerHTML = [
+          ["⭐ 近360筆 T1 多頭勝率", `${fmt(hs.tier1_bull_dir_win_rate_pct ?? 0, 1)}%`, `${hs.tier1_bull_count ?? 0} 筆 · 均 ${fmtSignedPct(hs.tier1_bull_avg_dir_pct ?? 0, 2)}`, "var(--mint)"],
+          ["🎯 期權入籃方向勝率", `${fmt(hs.basket_dir_win_rate_pct ?? 0, 1)}%`, `${hs.basket_count ?? 0} 筆 · 均 ${fmtSignedPct(hs.basket_avg_dir_pct ?? 0, 2)}`, "var(--accent)"],
+          ["📈 雙軌正股實盤勝率", stkValTxt, stkSubTxt, "#0ea5e9"],
+          ["🏆 觸及止盈 / 破止蝕", `${hs.target_hit_count ?? hitn} / ${hs.sl_broken_count ?? sln}`, "自動對比最新市價", "#ec4899"],
+        ].map(([k, v, s, col]) => `
+          <div class="stat-mini" style="padding:10px;text-align:center;">
+            <div style="font-size:11px;color:var(--ink-muted);font-weight:700;">${escHtml(k)}</div>
+            <div class="mono" style="font-size:17px;font-weight:900;color:${col};margin-top:2px;">${escHtml(v)}</div>
+            <div class="mono" style="font-size:10px;color:var(--ink-muted);margin-top:2px;">${escHtml(s)}</div>
+          </div>`).join("");
+      }
 
       const wrap = document.getElementById("historyListWrap");
       if (!filt.length) {
         wrap.innerHTML = `<div class="glass-card" style="padding:18px;font-size:13px;color:var(--ink-muted);text-align:center;">呢個篩選暫無歷史紀錄～</div>`;
         return;
       }
-      wrap.innerHTML = filt.slice(0, 120).map(e => {
-        const isBull = e.payoff_type === "DEBIT_BULL";
+      wrap.innerHTML = filt.slice(0, 140).map(e => {
+        const isStk = e.tier === "STOCK_CORE" || e.asset_type === "STOCK";
+        const isBull = isStk || e.payoff_type === "DEBIT_BULL";
         const stMap = {
           TARGET_HIT: ["badge-bull", "🎉 達標"],
           SL_BROKEN: ["badge-bear", "🛑 破止蝕"],
+          HOLD_LEADER: ["badge-bull", "✅ 強勢續抱"],
+          ROTATE_DUE: ["badge-warn", "⏰ 待換股"],
           ROLL_DUE: ["badge-warn", "⏰ 待換月"],
           EXPIRED: ["badge-soft", "⌛ 已到期"],
           ACTIVE: ["badge-soft", "● 追蹤中"],
@@ -2380,24 +2605,31 @@
         const [stCls, stTxt] = stMap[e.status] || stMap.ACTIVE;
         const pct = Number(e.dir_spot_pct || 0);
         const pctCol = pct >= 0 ? "var(--mint)" : "var(--bear)";
+        const tierPill = isStk
+          ? `<span class="badge badge-bull">📈 雙軌正股</span>`
+          : `<span class="badge ${e.in_basket ? 'badge-bull' : (e.tier === 'TIER_1' ? 'badge-bull' : 'badge-warn')}">${e.in_basket ? '🎯 精選' : escHtml(e.tier)}</span>`;
+        const typePill = isStk ? `<span class="badge badge-soft">零Theta</span>` : `<span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? 'CALL' : 'PUT'}</span>`;
+        const costTxt = isStk
+          ? `${escHtml(e.legs)} · 建議投入 $${fmt(e.debit_usd, 0)}`
+          : `${escHtml(e.legs)} · 成本 $${fmt(e.debit_usd, 0)} / 最高 +$${fmt(e.max_profit_usd, 0)}`;
         return `
           <div class="pick-card" style="padding:12px 14px;gap:8px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="mono" style="font-size:11px;color:var(--ink-muted);font-weight:700;">${escHtml(e.run_date)}</span>
-                <span class="badge ${e.in_basket ? 'badge-bull' : (e.tier === 'TIER_1' ? 'badge-bull' : 'badge-warn')}">${e.in_basket ? '🎯 精選' : escHtml(e.tier)}</span>
-                <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? 'CALL' : 'PUT'}</span>
+                ${tierPill}
+                ${typePill}
                 <b class="mono" style="font-size:15px;">${escHtml(e.symbol)}</b>
                 <span class="badge badge-soft mono">${escHtml(e.app_version || '')} ${escHtml(e.git_commit || '')}</span>
                 ${e.rate_sensitive ? `<span class="badge badge-warn">利率敏感</span>` : ''}
               </div>
               <span class="badge ${stCls}">${stTxt}</span>
             </div>
-            <div class="mono" style="font-size:11px;color:var(--ink-muted);">${escHtml(e.legs)} · 成本 $${fmt(e.debit_usd, 0)} / 最高 +$${fmt(e.max_profit_usd, 0)}</div>
+            <div class="mono" style="font-size:11px;color:var(--ink-muted);">${costTxt}</div>
             <div class="grid-4" style="font-size:11px;">
               <div class="stat-mini"><div style="color:var(--ink-muted);">開倉→現價</div><div class="mono" style="font-weight:800;">$${fmt(e.entry_spot)} → $${fmt(e.live_spot)} <span style="color:${pctCol};">(${pct >= 0 ? '+' : ''}${fmt(pct, 1)}%)</span></div></div>
-              <div class="stat-mini"><div style="color:var(--ink-muted);">🎯 止盈</div><div class="mono" style="font-weight:800;color:var(--accent);">$${e.tp_sh ?? '—'}</div></div>
-              <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 止蝕(收市)</div><div class="mono" style="font-weight:800;color:var(--bear);">正股 $${e.stock_sl ? fmt(e.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權 $${e.opt_sl_ref_sh ?? '—'}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">${isStk ? '⏰ 輪動規則' : '🎯 止盈'}</div><div class="mono" style="font-weight:800;color:var(--accent);">${isStk ? '24日強勢續抱' : '$' + (e.tp_sh ?? '—')}</div></div>
+              <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 止蝕(收市)</div><div class="mono" style="font-weight:800;color:var(--bear);">正股 $${e.stock_sl ? fmt(e.stock_sl) : '—'}</div>${isStk ? '' : `<div class="mono" style="font-size:10px;color:var(--ink-muted);">期權 $${e.opt_sl_ref_sh ?? '—'}</div>`}</div>
               <div class="stat-mini"><div style="color:var(--ink-muted);">當時債息/議息</div><div class="mono" style="font-weight:700;">10Y ${e.tnx_yield ? fmt(e.tnx_yield, 2) + '%' : '—'} · ${e.days_to_fomc !== null && e.days_to_fomc !== undefined ? '議息' + e.days_to_fomc + '日' : (e.regime || '—')}</div></div>
             </div>
           </div>`;
@@ -2413,6 +2645,7 @@
     function bootAll() {
       CHARTS = DATA.charts || {};
       mountImages();
+      syncNativeTrackedPositions();
       renderHero();
       renderPositionTracker();
       renderToday();
