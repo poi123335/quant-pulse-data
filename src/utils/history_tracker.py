@@ -25,7 +25,7 @@ from src.regime.macro_regime import RATE_SENSITIVE_SECTORS, RATE_SENSITIVE_SYMBO
 from src.utils.resilience import atomic_write_json, safe_read_json
 
 HISTORY_REL_PATH = Path("reports") / "recommendation_history.json"
-APP_VERSION = "v5.6"
+APP_VERSION = "v6.0"
 
 
 def get_short_commit(repo_root: Path = PROJECT_ROOT) -> str:

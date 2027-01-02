@@ -342,13 +342,16 @@ def verify_pipeline_e2e_v52() -> None:
         # 5) Dashboard build check: no stale hardcoded "220 筆" / "9792" strings + integrated charts
         html_path = export_dashboard(settings, run_date="2026-12-18")
         html_txt = html_path.read_text(encoding="utf-8")
-        assert "v5.6" in html_txt
+        assert "v6.0" in html_txt
         assert "220 筆雙向價差勝率" not in html_txt
         assert "$9,792" not in html_txt and "9,792" not in html_txt
         assert "tab-history" in html_txt
         assert "histStatsGrid" in html_txt
         assert "structComparePanel" in html_txt
         assert "allocModeBar" in html_txt
+        assert "riskHealthBar" in html_txt
+        assert "copyOrderTicket" in html_txt
+        assert "eqCurveSwitch" in html_txt
         assert "quantpulse_v5_stock_positions" in html_txt
         assert "stockPicksGrid" in html_txt
         assert "trackAllStockBtn" in html_txt
@@ -360,6 +363,9 @@ def verify_pipeline_e2e_v52() -> None:
         assert "tab-chart" in html_txt
         latest_json = json.loads((Path(settings["paths"]["reports_dir"]) / "dashboard_data_latest.json").read_text(encoding="utf-8"))
         assert "LEAD1" in latest_json.get("charts", {}), "Integrated charts payload missing LEAD1"
+        assert latest_json.get("series") == {}, "v6.0 slimmed payload must omit redundant series dict"
+        assert "mode_curves" in latest_json.get("portfolio_bt", {}), "v6.0 portfolio_bt missing mode_curves"
+        assert all("bcs" not in o and "bps" not in o for o in latest_json.get("options", [])), "v6.0 options payload leaked nested bcs/bps"
         print(f"[PASS] Full v5.2 E2E (Screener, 5-Cohort Backtest, Catalysts, Dashboard + Charts) verified.")
 
 
@@ -757,9 +763,14 @@ def verify_dual_track_sleeve() -> None:
         s["paths"]["csv_dir"] = str(tp / "data" / "csv")
         s["paths"]["screening_dir"] = str(tp / "data" / "screening")
         st = QuantStorage(s["paths"]["db_path"], s["paths"]["csv_dir"])
-        # Force RATE_SHOCK_UP (+12bps 1d) in normal NEUTRAL/RISK_ON regime
-        spy = _make_series(260, 500.0, 0.0005, 0.01, 50_000_000, seed=11, end_date="2026-12-31")
+        # 1) Start in clear RISK_ON (uptrend SPY + VIX=13.5 + 100% breadth >= MA200) -> regime_scale = 1.0 (max 6 slots)
+        spy = _make_series(260, 500.0, 0.0012, 0.007, 50_000_000, seed=11, end_date="2026-12-31")
         st.upsert_ohlcv("SPY", "US", spy, source="test")
+        st.upsert_ohlcv(
+            "VIX", "BENCHMARK",
+            pd.DataFrame({"trade_date": spy["trade_date"], "open": 13.5, "high": 14.0, "low": 13.0, "close": 13.5, "volume": 0.0, "turnover": 0.0}),
+            source="test",
+        )
         tnx_vals = [4.90] * 18 + [5.06, 5.18]
         st.upsert_ohlcv(
             "TNX", "BENCHMARK",
@@ -773,48 +784,64 @@ def verify_dual_track_sleeve() -> None:
         sc_dir = Path(s["paths"]["screening_dir"])
         sc_dir.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([
-            {"symbol": "MA", "name": "Mastercard", "sector": "Financials", "close": 670.0, "ma50": 650.0, "ma200": 560.0, "pct_above_ma50": 3.0, "alpha_percentile": 99.0, "rs_rating": 95, "rsi14": 58.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 40, "next_earnings_date": "2027-02-09"},
-            {"symbol": "V", "name": "Visa", "sector": "Financials", "close": 440.0, "ma50": 420.0, "ma200": 360.0, "pct_above_ma50": 4.7, "alpha_percentile": 97.0, "rs_rating": 92, "rsi14": 59.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 38, "next_earnings_date": "2027-02-07"},
-            {"symbol": "JPM", "name": "JPMorgan", "sector": "Financials", "close": 250.0, "ma50": 240.0, "ma200": 210.0, "pct_above_ma50": 4.1, "alpha_percentile": 95.0, "rs_rating": 88, "rsi14": 55.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
-            {"symbol": "AMZN", "name": "Amazon", "sector": "Consumer Discretionary", "close": 269.0, "ma50": 258.0, "ma200": 252.0, "pct_above_ma50": 4.2, "alpha_percentile": 94.0, "rs_rating": 72, "rsi14": 56.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 35, "next_earnings_date": "2027-02-04"},
-            {"symbol": "KO", "name": "Coca-Cola", "sector": "Consumer Staples", "close": 94.0, "ma50": 95.0, "ma200": 85.0, "pct_above_ma50": -1.0, "alpha_percentile": 93.0, "rs_rating": 74, "rsi14": 48.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
-            {"symbol": "EARN1", "name": "PreEarn Co", "sector": "Technology", "close": 120.0, "ma50": 115.0, "ma200": 100.0, "pct_above_ma50": 4.3, "alpha_percentile": 98.0, "rs_rating": 90, "rsi14": 57.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 12, "next_earnings_date": "2027-01-12"},
+            {"symbol": "MA", "name": "Mastercard", "sector": "Financials", "close": 670.0, "ma50": 650.0, "ma200": 560.0, "hv20": 21.0, "pct_above_ma50": 3.0, "alpha_percentile": 99.0, "rs_rating": 95, "rsi14": 58.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 40, "next_earnings_date": "2027-02-09"},
+            {"symbol": "V", "name": "Visa", "sector": "Financials", "close": 440.0, "ma50": 420.0, "ma200": 360.0, "hv20": 23.0, "pct_above_ma50": 4.7, "alpha_percentile": 97.0, "rs_rating": 92, "rsi14": 59.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 38, "next_earnings_date": "2027-02-07"},
+            {"symbol": "JPM", "name": "JPMorgan", "sector": "Financials", "close": 250.0, "ma50": 240.0, "ma200": 210.0, "hv20": 25.0, "pct_above_ma50": 4.1, "alpha_percentile": 95.0, "rs_rating": 88, "rsi14": 55.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
+            {"symbol": "AMZN", "name": "Amazon", "sector": "Consumer Discretionary", "close": 269.0, "ma50": 258.0, "ma200": 252.0, "hv20": 28.0, "pct_above_ma50": 4.2, "alpha_percentile": 94.0, "rs_rating": 72, "rsi14": 56.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 35, "next_earnings_date": "2027-02-04"},
+            {"symbol": "KO", "name": "Coca-Cola", "sector": "Consumer Staples", "close": 94.0, "ma50": 95.0, "ma200": 85.0, "hv20": 14.0, "pct_above_ma50": -1.0, "alpha_percentile": 93.0, "rs_rating": 74, "rsi14": 48.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 45, "next_earnings_date": "2027-02-14"},
+            {"symbol": "EARN1", "name": "PreEarn Co", "sector": "Technology", "close": 120.0, "ma50": 115.0, "ma200": 100.0, "hv20": 38.0, "pct_above_ma50": 4.3, "alpha_percentile": 98.0, "rs_rating": 90, "rsi14": 57.0, "inst_action": "BULL_ALPHA", "days_to_earnings": 12, "next_earnings_date": "2027-01-12"},
         ]).to_csv(sc_dir / "screening_full_2026-12-31.csv", index=False)
 
         sleeve = build_live_stock_sleeve(st, s, "2026-12-31")
+        assert sleeve["us_regime"] == "RISK_ON" and sleeve["regime_scale"] == 1.0, sleeve
         syms = [a["symbol"] for a in sleeve["allocations"]]
         assert "AMZN" in sleeve["blocked_rate_shock"] and "AMZN" not in syms, sleeve
         assert "JPM" not in syms, f"Sector cap=2 violated: {syms}"
         # Clean leaders MA, V, KO come BEFORE pre-earnings fallback EARN1, and EARN1 gets pre_earnings_exit_date = 2027-01-10!
-        assert syms[:3] == ["MA", "V", "KO"], syms
+        assert syms == ["MA", "V", "KO", "EARN1"], syms
         earn_rec = next(a for a in sleeve["allocations"] if a["symbol"] == "EARN1")
+        ko_rec = next(a for a in sleeve["allocations"] if a["symbol"] == "KO")
         assert earn_rec["earnings_in_window"] is True and earn_rec["pre_earnings_exit_date"] == "2027-01-10", earn_rec
+        # v6.0 Inverse-Volatility Risk Parity: low-vol KO (14%) must receive larger weight than high-vol EARN1 (38%), summing to 100%!
+        assert ko_rec["weight_in_sleeve_pct"] > earn_rec["weight_in_sleeve_pct"], (ko_rec, earn_rec)
+        assert abs(sum(a["weight_in_sleeve_pct"] for a in sleeve["allocations"]) - 100.0) < 0.05, sleeve["allocations"]
+        assert all(-14.1 <= a["sl_pct"] <= -3.4 for a in sleeve["allocations"]), sleeve["allocations"]
 
-        # P0 #1: Force RISK_OFF (VIX=32) -> auto de-risks stock sleeve by 50% (max 3 positions, 25% dual pct)!
+        # 2) NEUTRAL_CHOP (VIX=23.5 > 22.0) -> auto scales stock sleeve to 0.55x (27.5% dual pct, max 3 clean slots, EARN1 skipped)!
+        st.upsert_ohlcv(
+            "VIX", "BENCHMARK",
+            pd.DataFrame({"trade_date": spy["trade_date"], "open": 23.5, "high": 24.0, "low": 23.0, "close": 23.5, "volume": 0.0, "turnover": 0.0}),
+            source="test",
+        )
+        sleeve_nc = build_live_stock_sleeve(st, s, "2026-12-31")
+        assert sleeve_nc["us_regime"] == "NEUTRAL_CHOP" and sleeve_nc["regime_scale"] == 0.55, sleeve_nc
+        assert sleeve_nc["effective_dual_stock_pct"] == 27.5 and [a["symbol"] for a in sleeve_nc["allocations"]] == ["MA", "V", "KO"], sleeve_nc
+
+        # 3) RISK_OFF (VIX=32) -> auto de-risks stock sleeve to 0.25x (max 2 positions, 12.5% dual pct)!
         st.upsert_ohlcv(
             "VIX", "BENCHMARK",
             pd.DataFrame({"trade_date": spy["trade_date"], "open": 32.0, "high": 33.0, "low": 31.0, "close": 32.0, "volume": 0.0, "turnover": 0.0}),
             source="test",
         )
         sleeve_ro = build_live_stock_sleeve(st, s, "2026-12-31")
-        assert sleeve_ro["us_regime"] == "RISK_OFF" and sleeve_ro["regime_scale"] == 0.50, sleeve_ro
-        assert sleeve_ro["effective_dual_stock_pct"] == 25.0 and len(sleeve_ro["allocations"]) == 3, sleeve_ro
-        # And EARN1 was cleanly excluded because 3 clean leaders (MA, V, KO) already filled RISK_OFF slots!
+        assert sleeve_ro["us_regime"] == "RISK_OFF" and sleeve_ro["regime_scale"] == 0.25, sleeve_ro
+        assert sleeve_ro["effective_dual_stock_pct"] == 12.5 and len(sleeve_ro["allocations"]) == 2, sleeve_ro
+        # And EARN1 was cleanly excluded because 2 clean leaders (MA, V) already filled RISK_OFF slots!
         assert "EARN1" in sleeve_ro["blocked_earnings_window"], sleeve_ro
 
-        # P0 #3 + P2 #7 + P1 #5: Stock sleeve history tracking, HOLD_LEADER vs ROTATE_DUE, summary_stats & conflict-free merge
-        rows_d0 = [{"s": "MA", "c": 670.0}, {"s": "V", "c": 440.0}, {"s": "KO", "c": 94.0}]
-        update_recommendation_history(tp, "2026-12-31", [], rows_d0, {"allocations": []}, {"us_regime": "NEUTRAL_CHOP"}, app_version="v5.6", git_commit="111aaaa", stock_sleeve=sleeve_ro)
-        # Fast-forward 25 days to 2027-01-25: MA stays in leader sleeve (HOLD_LEADER, +4.5%), KO drops out (ROTATE_DUE)
-        rows_d25 = [{"s": "MA", "c": 700.0}, {"s": "V", "c": 450.0}, {"s": "KO", "c": 92.0}]
+        # Stock sleeve history tracking, HOLD_LEADER vs ROTATE_DUE, summary_stats & conflict-free merge
+        rows_d0 = [{"s": "MA", "c": 670.0}, {"s": "V", "c": 440.0}]
+        update_recommendation_history(tp, "2026-12-31", [], rows_d0, {"allocations": []}, {"us_regime": "NEUTRAL_CHOP"}, app_version="v6.0", git_commit="111aaaa", stock_sleeve=sleeve_ro)
+        # Fast-forward 25 days to 2027-01-25: MA stays in leader sleeve (HOLD_LEADER, +4.5%), V drops out (ROTATE_DUE, -2.3%)
+        rows_d25 = [{"s": "MA", "c": 700.0}, {"s": "V", "c": 430.0}]
         next_sleeve = {"allocations": [{"symbol": "MA", "spot": 700.0, "exit_review_date": "2027-02-18", "stock_sl": 650.0, "target_usd_dual50": 1333.0, "est_shares_dual50": 1.904}]}
-        hist_after = update_recommendation_history(tp, "2027-01-25", [], rows_d25, {"allocations": []}, {"us_regime": "RISK_ON"}, app_version="v5.6", git_commit="222bbbb", stock_sleeve=next_sleeve)
+        hist_after = update_recommendation_history(tp, "2027-01-25", [], rows_d25, {"allocations": []}, {"us_regime": "RISK_ON"}, app_version="v6.0", git_commit="222bbbb", stock_sleeve=next_sleeve)
         ma_old = next(x for x in hist_after if x["run_date"] == "2026-12-31" and x["symbol"] == "MA")
-        ko_old = next(x for x in hist_after if x["run_date"] == "2026-12-31" and x["symbol"] == "KO")
+        v_old = next(x for x in hist_after if x["run_date"] == "2026-12-31" and x["symbol"] == "V")
         assert ma_old["status"] == "HOLD_LEADER" and ma_old["dir_spot_pct"] > 4.0, ma_old
-        assert ko_old["status"] == "ROTATE_DUE" and ko_old["dir_spot_pct"] < 0.0, ko_old
+        assert v_old["status"] == "ROTATE_DUE" and v_old["dir_spot_pct"] < 0.0, v_old
         stats = compute_history_stats(hist_after, as_of_date="2027-01-25")
-        assert stats["stock_count"] == 4 and abs(stats["stock_win_rate_pct"] - 66.7) < 0.2, stats
+        assert stats["stock_count"] == 3 and abs(stats["stock_win_rate_pct"] - 50.0) < 0.2, stats
 
         # Conflict-free CI history merger check
         f_old, f_new, f_out = tp / "old_h.json", tp / "new_h.json", tp / "merged_h.json"

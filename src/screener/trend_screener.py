@@ -310,6 +310,7 @@ def run_screening(
 
     targets = load_watchlist(settings, watchlist_path=watchlist_path, markets=["US"])
     watchlist_map = {w["symbol"]: w for w in targets}
+    bulk_ohlcv = storage.get_ohlcv_bulk([w["symbol"] for w in targets])
 
     mc_min_usd = float(cfg.get("market_cap_min", 2e9))
     mc_max = float(cfg.get("market_cap_max", 1e13))
@@ -334,7 +335,7 @@ def run_screening(
         name = item.get("name", sym)
         sector = item.get("sector") or watchlist_map.get(sym, {}).get("sector", "Other")
         is_etf = ("ETF" in sector.upper()) or (sym in ETF_SYMBOLS)
-        ohlcv = storage.get_ohlcv(sym)
+        ohlcv = bulk_ohlcv.get(sym, pd.DataFrame())
         funda = funda_map.get(sym)
 
         if ohlcv.empty or len(ohlcv) < 200:

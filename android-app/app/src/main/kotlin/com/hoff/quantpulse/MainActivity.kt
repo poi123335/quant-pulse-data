@@ -156,7 +156,9 @@ fun QuantPulseAppScreen(repo: DataRepository) {
       isSyncing = true
       repo.syncFromRemote().onSuccess { updated ->
         summary = updated
-        webViewRef?.evaluateJavascript("window.reloadFromBridge && window.reloadFromBridge();", null)
+        if (!updated.notModified) {
+          webViewRef?.evaluateJavascript("window.reloadFromBridge && window.reloadFromBridge();", null)
+        }
       }
       isSyncing = false
     }
@@ -185,7 +187,7 @@ fun QuantPulseAppScreen(repo: DataRepository) {
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Column(modifier = Modifier.weight(1f)) {
-        val verTag = summary?.appVersion ?: "v5.6"
+        val verTag = summary?.appVersion ?: "v6.0"
         Text(
           text = "QuantPulse ✨ 雙軌 $verTag",
           color = Color(0xFFFDF4FF),
@@ -215,8 +217,15 @@ fun QuantPulseAppScreen(repo: DataRepository) {
               res.fold(
                 onSuccess = { updated ->
                   summary = updated
-                  webViewRef?.evaluateJavascript("window.reloadFromBridge && window.reloadFromBridge();", null)
-                  Toast.makeText(context, "已同步 ${updated.runDate} 最新數據！", Toast.LENGTH_SHORT).show()
+                  if (!updated.notModified) {
+                    webViewRef?.evaluateJavascript("window.reloadFromBridge && window.reloadFromBridge();", null)
+                  }
+                  val toastMsg = if (updated.notModified) {
+                    "⚡ 已是最新 ${updated.runDate} 數據（304 免流量秒回）"
+                  } else {
+                    "已同步 ${updated.runDate} 最新數據！"
+                  }
+                  Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                 },
                 onFailure = { err ->
                   Toast.makeText(context, err.message ?: "同步失敗", Toast.LENGTH_LONG).show()

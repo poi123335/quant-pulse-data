@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import java.util.zip.GZIPInputStream
 
 data class SyncSummary(
   val runDate: String,
@@ -32,6 +33,7 @@ data class SyncSummary(
   val earningsWarnings: List<String>,
   val positionAlerts: List<String>,
   val fromRemote: Boolean,
+  val notModified: Boolean = false,
 )
 
 class DataRepository(private val context: Context) {
@@ -43,7 +45,12 @@ class DataRepository(private val context: Context) {
     prefs.getString(KEY_REMOTE_URL, DEFAULT_PLACEHOLDER_URL) ?: DEFAULT_PLACEHOLDER_URL
 
   fun setRemoteUrl(rawUrl: String) {
-    prefs.edit().putString(KEY_REMOTE_URL, normalizeGitHubUrl(rawUrl.trim())).apply()
+    val normalized = normalizeGitHubUrl(rawUrl.trim())
+    val editor = prefs.edit().putString(KEY_REMOTE_URL, normalized)
+    if (normalized != getRemoteUrl()) {
+      editor.remove(KEY_REMOTE_ETAG)
+    }
+    editor.apply()
   }
 
   fun isAutoNotifyEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_NOTIFY, true)
@@ -91,20 +98,42 @@ class DataRepository(private val context: Context) {
       val prevSummary = runCatching { parseSummaryFromCurrent() }.getOrNull()
       val prevPassed = prevSummary?.passedSymbols?.toSet() ?: emptySet()
 
+      val hasValidCache = cacheFile.exists() && cacheFile.length() > 64
+      val savedEtag = if (hasValidCache) prefs.getString(KEY_REMOTE_ETAG, null) else null
+
       val conn = (URL("$urlStr?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 15_000
         readTimeout = 20_000
         setRequestProperty("Accept", "application/json")
+        setRequestProperty("Accept-Encoding", "gzip")
         setRequestProperty("Cache-Control", "no-cache")
+        if (!savedEtag.isNullOrBlank()) {
+          setRequestProperty("If-None-Match", savedEtag)
+        }
       }
 
       try {
         val code = conn.responseCode
+        if (code == HttpURLConnection.HTTP_NOT_MODIFIED && hasValidCache) {
+          return@runCatching parseDashboardSummary(
+            loadCurrentDashboardJson(),
+            prevPassed = emptySet(),
+            fromRemote = true,
+            trackedStocksJson = getMirroredStocksJson(),
+            trackedOptionsJson = getMirroredOptionsJson(),
+          ).copy(notModified = true)
+        }
         if (code !in 200..299) {
           throw IllegalStateException("GitHub 回應錯誤 (HTTP $code)，請確認倉庫為 Public 或連結正確")
         }
-        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val rawStream = conn.inputStream
+        val decodedStream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+          GZIPInputStream(rawStream)
+        } else {
+          rawStream
+        }
+        val body = decodedStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val summary = parseDashboardSummary(
           body,
           prevPassed = prevPassed,
@@ -119,7 +148,13 @@ class DataRepository(private val context: Context) {
           cacheFile.writeText(body, Charsets.UTF_8)
           tmp.delete()
         }
-        prefs.edit().putString(KEY_LAST_SYNC_DATE, summary.runDate).apply()
+        val newEtag = conn.getHeaderField("ETag")
+        prefs.edit().apply {
+          putString(KEY_LAST_SYNC_DATE, summary.runDate)
+          if (!newEtag.isNullOrBlank()) {
+            putString(KEY_REMOTE_ETAG, newEtag)
+          }
+        }.apply()
         summary
       } finally {
         conn.disconnect()
@@ -143,6 +178,7 @@ class DataRepository(private val context: Context) {
 
   companion object {
     private const val KEY_REMOTE_URL = "remote_json_url"
+    private const val KEY_REMOTE_ETAG = "remote_json_etag"
     private const val KEY_AUTO_NOTIFY = "auto_notify_enabled"
     private const val KEY_LAST_SYNC_DATE = "last_sync_date"
     private const val KEY_LAST_NOTIFIED_DATE = "last_notified_date"
@@ -236,7 +272,7 @@ class DataRepository(private val context: Context) {
     ): SyncSummary {
       val root = JSONObject(jsonText)
       val runDate = root.optString("run_date", "未知日期")
-      val appVersion = root.optString("app_version", "v5.6").ifBlank { "v5.6" }
+      val appVersion = root.optString("app_version", "v6.0").ifBlank { "v6.0" }
       val rows = root.optJSONArray("rows") ?: throw IllegalArgumentException("JSON 缺少 rows 欄位")
 
       val macroObj = root.optJSONObject("macro_regime")

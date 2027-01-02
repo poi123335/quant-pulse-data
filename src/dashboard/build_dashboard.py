@@ -25,7 +25,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.charts.analytics import compute_channel_lines, compute_elliott_wave, compute_fibonacci
 from src.config_loader import load_settings, resolve_path
 from src.regime.macro_regime import evaluate_live_macro_regime
 from src.storage.db import QuantStorage
@@ -358,6 +357,22 @@ COLORFUL_CSS = """  <style>
     .bt-table tr:last-child td { border-bottom: none; }
     .pos-txt { color: var(--mint); font-weight: 700; }
     .neg-txt { color: var(--bear); font-weight: 700; }
+    .copy-toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 999;
+      background: linear-gradient(135deg, #1e1b4b, #4c1d95);
+      color: #ffffff;
+      padding: 9px 18px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 10px 26px rgba(30, 27, 75, 0.45);
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
   </style>"""
 
 
@@ -366,17 +381,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QuantPulse v5.2 · 彩繪簡明槓鈴工作台｜__RUN_DATE__</title>
+  <title>QuantPulse v6.0 · 彩繪風險平價雙軌工作台｜__RUN_DATE__</title>
 __EXTRA_HEAD__
 </head>
 <body class="__DEFAULT_THEME__">
+  <div id="copyToast" class="copy-toast hidden">📋 已複製落盤指令！</div>
   <div class="app-wrap" style="display:flex;flex-direction:column;gap:14px;">
 
     <!-- Slim Top Bar -->
     <header style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span style="font-size:20px;font-weight:900;background:linear-gradient(135deg,#7c3aed,#ec4899,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">QuantPulse</span>
-        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v5.6</span>
+        <span id="datePill" class="badge badge-soft mono">__RUN_DATE__ · v6.0</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <button id="themeToggleBtn" class="pill-btn" title="切換亮彩／夜霓主題">☀️ 亮彩模式</button>
@@ -433,6 +449,9 @@ __EXTRA_HEAD__
 
       <!-- 3 Big Essential KPI Cards -->
       <div id="kpiStrip" class="grid-3"></div>
+
+      <!-- v6.0 Live Risk Budget, T-Bill Annual Cash Yield & Market Breadth Health Strip -->
+      <div id="riskHealthBar" class="glass-card" style="padding:11px 15px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></div>
 
       <!-- Track A: Fractional Stock Swing Sleeve (Zero Theta, 24d Rotation) -->
       <div id="stockTrackCard" class="glass-card" style="padding:16px;display:flex;flex-direction:column;gap:12px;">
@@ -628,15 +647,23 @@ __EXTRA_HEAD__
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h2 id="eqChartTitle" style="margin:0;font-size:16px;font-weight:800;">📈 $8,000 槓鈴回測成績（vs 標普 SPY）</h2>
+              <h2 id="eqChartTitle" style="margin:0;font-size:16px;font-weight:800;">📈 $8,000 雙軌／槓鈴回測成績（vs 標普 SPY）</h2>
               <span id="rfRateBadge" class="badge badge-soft hidden"></span>
             </div>
             <p id="chartSub" style="margin:2px 0 0;font-size:12px;color:var(--ink-muted);"></p>
           </div>
-          <div style="display:flex;gap:12px;font-size:12px;font-weight:700;">
-            <span style="color:#ec4899;">● 槓鈴策略</span>
-            <span style="color:#06b6d4;">● SPY 基準</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;" id="eqCurveSwitch">
+            <button data-eqm="all" class="pill-btn active eq-mode-btn">🌈 三軌同圖</button>
+            <button data-eqm="dual" class="pill-btn eq-mode-btn">⚡ 雙軌 50/25/25</button>
+            <button data-eqm="stock75" class="pill-btn eq-mode-btn">📈 純碎股 75/0/25</button>
+            <button data-eqm="barbell" class="pill-btn eq-mode-btn">🛡️ 槓鈴 0/25/75</button>
           </div>
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:11px;font-weight:700;margin-bottom:6px;" id="eqChartLegend">
+          <span style="color:#8b5cf6;">● 雙軌 50/25/25</span>
+          <span style="color:#10b981;">● 純碎股 75/0/25</span>
+          <span style="color:#ec4899;">● 槓鈴 0/25/75</span>
+          <span style="color:#06b6d4;">-- SPY 基準</span>
         </div>
         <div id="chartWrap" style="position:relative;width:100%;height:270px;">
           <canvas id="eqCanvas" style="width:100%;height:100%;display:block;"></canvas>
@@ -722,6 +749,37 @@ __DATA_INIT_BLOCK__
     }
     function escHtml(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    let copyToastTimer = null;
+    function showCopyToast(msg) {
+      const el = document.getElementById("copyToast");
+      if (!el) return;
+      el.textContent = msg || "📋 已複製落盤指令！";
+      el.classList.remove("hidden");
+      clearTimeout(copyToastTimer);
+      copyToastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
+    }
+    function copyOrderTicket(txt, sym) {
+      const done = () => showCopyToast(`📋 已複製 ${sym || ''} 落盤指令！`);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopyText(txt, done));
+      } else {
+        fallbackCopyText(txt, done);
+      }
+    }
+    function fallbackCopyText(txt, onOk) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        if (onOk) onOk();
+      } catch (e) {}
     }
 
     function applyTheme(t) {
@@ -865,8 +923,11 @@ __DATA_INIT_BLOCK__
       if (hit) {
         hit.exit_review_date = addDaysIso(today, 24);
         const liveSleeve = ((STOCK_SLEEVE && STOCK_SLEEVE.allocations) || []).find(a => a.symbol === hit.symbol);
-        if (liveSleeve && liveSleeve.stock_sl) {
-          hit.stock_sl = Math.max(Number(hit.stock_sl || 0), Number(liveSleeve.stock_sl));
+        if (liveSleeve) {
+          const m2Ratchet = (liveSleeve.ma200 && liveSleeve.ma200 < liveSleeve.spot * 0.995)
+            ? Math.round(Number(liveSleeve.ma200) * 0.985 * 100) / 100
+            : Number(hit.stock_sl || 0);
+          hit.stock_sl = Math.max(Number(hit.stock_sl || 0), m2Ratchet);
         }
         saveStockPositions(list);
       }
@@ -1131,7 +1192,7 @@ __DATA_INIT_BLOCK__
       if (u === "RISK_ON") { b.className = "badge badge-bull"; b.textContent = "☀️ 多頭順風"; }
       else if (u === "RISK_OFF") { b.className = "badge badge-bear"; b.textContent = "☂️ 高波防禦"; }
       else { b.className = "badge badge-warn"; b.textContent = "🌤 震盪均衡"; }
-      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v5.6'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
+      document.getElementById("datePill").textContent = `${DATA.run_date} · ${DATA.app_version || 'v6.0'}${DATA.git_commit ? ' (' + DATA.git_commit + ')' : ''}`;
       document.getElementById("heroMiniMarket").textContent = `SPY $${fmt(reg.spy_close ?? 0, 2)} · VIX ${fmt(reg.vix ?? 0, 1)} · 10Y ${fmt(reg.tnx_yield ?? 0, 2)}%`;
       const cashPct = fmt((TARGET_PORT && TARGET_PORT.cash_reserve_pct) ?? 100, 1);
       const speech = allocs.length
@@ -1166,16 +1227,19 @@ __DATA_INIT_BLOCK__
       const stockBudget = userCap * effStockPct;
       const optBudget = userCap * preset.optPct;
 
-      // Track A: Stock fractional leaders
+      // Track A: Stock fractional leaders (v6.0 Inverse-Volatility Risk Parity weights!)
       const stkAll = (STOCK_SLEEVE && Array.isArray(STOCK_SLEEVE.allocations)) ? STOCK_SLEEVE.allocations : [];
       const stkFitted = [];
       let usedStock = 0;
       if (stockBudget > 0 && stkAll.length > 0) {
-        const perTicket = Math.round((stockBudget / stkAll.length) * 100) / 100;
-        stkAll.forEach(s => {
+        const rawW = stkAll.map(s => Number(s.weight_in_sleeve_pct) > 0 ? Number(s.weight_in_sleeve_pct) : (100 / stkAll.length));
+        const totW = rawW.reduce((acc, v) => acc + v, 0) || 100;
+        stkAll.forEach((s, idx) => {
+          const wNorm = rawW[idx] / totW;
+          const perTicket = Math.round(stockBudget * wNorm * 100) / 100;
           const sh = s.spot > 0 ? Math.round((perTicket / s.spot) * 10000) / 10000 : 0;
           usedStock += perTicket;
-          stkFitted.push({ ...s, allocUsd: perTicket, allocShares: sh });
+          stkFitted.push({ ...s, weightPctNorm: Math.round(wNorm * 1000) / 10, allocUsd: perTicket, allocShares: sh });
         });
       }
 
@@ -1243,6 +1307,23 @@ __DATA_INIT_BLOCK__
           <div class="mono" style="font-size:12px;opacity:.92;margin-top:2px;">Sharpe ${fmt(dispSh, 2)} · DD ${fmt(dispDd, 1)}%</div>
         </div>`;
 
+      // v6.0 Live Risk Budget, T-Bill Annual Yield & Market Breadth Health Bar
+      const worstStkLoss = f.stkFitted.reduce((acc, s) => acc + Math.max(0, (Number(s.spot) - Number(s.stock_sl || (s.spot * 0.92))) * Number(s.allocShares)), 0);
+      const worstOptLoss = f.usedOpt;
+      const totWorstRisk = worstStkLoss + worstOptLoss;
+      const totWorstRiskPct = f.userCap > 0 ? (totWorstRisk / f.userCap) * 100 : 0;
+      const liveIrx = Number(REGIME.irx_yield ?? pf.avg_rf_rate_pct ?? 4.2);
+      const estAnnualInt = f.cashUsd * (Math.max(0, liveIrx) / 100);
+      const breadth200 = Number((STOCK_SLEEVE && STOCK_SLEEVE.breadth_200_pct) ?? 50);
+      const brCls = breadth200 >= 50 ? "badge-bull" : (breadth200 >= 30 ? "badge-warn" : "badge-bear");
+      document.getElementById("riskHealthBar").innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-bear mono">🛡️ 極端全止蝕最大風險 -$${fmt(totWorstRisk, 0)} (-${fmt(totWorstRiskPct, 1)}%)</span>
+          <span class="badge badge-bull mono">💵 美債現金預計年息 +$${fmt(estAnnualInt, 0)}/年 (@${fmt(liveIrx, 2)}%)</span>
+          <span class="badge ${brCls} mono">📊 市場廣度(&gt;MA200) ${fmt(breadth200, 1)}% · 正股倉位係數 ${Math.round(f.regScale * 100)}%</span>
+        </div>
+        <div style="color:var(--ink-muted);font-size:11px;">⚖️ 反波動率風險平價 + ATR14/MA200 結構止蝕</div>`;
+
       // Track A: Stock Sleeve
       const stkCard = document.getElementById("stockTrackCard");
       const stkGrid = document.getElementById("stockPicksGrid");
@@ -1253,11 +1334,11 @@ __DATA_INIT_BLOCK__
         stkCard.classList.remove("hidden");
         const blkList = (STOCK_SLEEVE && STOCK_SLEEVE.blocked_rate_shock) || [];
         const earnSkip = (STOCK_SLEEVE && STOCK_SLEEVE.blocked_earnings_window) || [];
-        const roNote = f.regScale < 1.0 ? ` · 🛡️ Risk-Off 自動降倉至 ${Math.round(f.effStockPct * 100)}%` : "";
+        const roNote = f.regScale < 1.0 ? ` · 🛡️ 廣度/宏觀自動控倉至 ${Math.round(f.effStockPct * 100)}%` : "";
         const blkNote = blkList.length ? ` · 債息擋截 ${blkList.join("/")}` : "";
         const earnNote = earnSkip.length ? ` · 避開24日內財報 ${earnSkip.join("/")}` : "";
         document.getElementById("stockTrackSub").textContent =
-          `預算 $${fmt(f.stockBudget, 0)} (${Math.round(f.effStockPct * 100)}%)${roNote} · ${f.stkFitted.length} 隻分散強勢股 · 24日強勢續抱檢視 ${STOCK_SLEEVE.exit_review_date || '—'}${blkNote}${earnNote}`;
+          `預算 $${fmt(f.stockBudget, 0)} (${Math.round(f.effStockPct * 100)}%)${roNote} · ${f.stkFitted.length} 隻風險平價強勢股 · 24日強勢續抱檢視 ${STOCK_SLEEVE.exit_review_date || '—'}${blkNote}${earnNote}`;
         stkAllBtn.classList.toggle("hidden", f.stkFitted.length === 0);
         stkGrid.innerHTML = "";
         if (!f.stkFitted.length) {
@@ -1274,19 +1355,25 @@ __DATA_INIT_BLOCK__
                     <span class="badge badge-bull">📈 碎股多頭</span>
                     <b class="mono" style="font-size:17px;">${escHtml(s.symbol)}</b>
                     <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(s.spot)} · P${fmt(s.alpha_percentile, 0)} · RS${s.rs_rating}</span>
+                    <span class="badge badge-soft mono">⚖️ ${fmt(s.weightPctNorm, 1)}%</span>
                     ${s.earnings_in_window ? `<span class="badge badge-warn">⚠️ ${escHtml(s.earnings_warning_zh || '期內財報')}</span>` : ''}
                   </div>
-                  <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s.sector || '')} · 距 MA50 ${fmtSignedPct(s.pct_ma50, 1)} · 24日後仍在榜免賣續抱</div>
+                  <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(s.sector || '')} · 波動 ${fmt(s.hv20_pct ?? 22, 0)}% · 距 MA50 ${fmtSignedPct(s.pct_ma50, 1)}</div>
                 </div>
+                <button class="pill-btn stk-copy-btn" title="一鍵複製券商指令">📋</button>
                 <button class="pill-btn stk-chart-btn" title="睇圖表">📈</button>
                 <button class="grad-btn track-stk-btn" style="padding:6px 11px;font-size:12px;">＋記正股</button>
               </div>
               <div class="grid-4" style="font-size:11px;">
-                <div class="stat-mini"><div style="color:var(--ink-muted);">建議投入</div><div class="mono" style="font-weight:800;font-size:13px;">$${fmt(s.allocUsd, 0)}</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">風險平價投入</div><div class="mono" style="font-weight:800;font-size:13px;">$${fmt(s.allocUsd, 0)}</div></div>
                 <div class="stat-mini"><div style="color:var(--ink-muted);">參考碎股數</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--accent);">${fmt(s.allocShares, 3)} 股</div></div>
-                <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 收市止蝕</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">$${fmt(s.stock_sl)} (${fmt(s.sl_pct, 1)}%)</div></div>
+                <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 ATR/MA200止蝕</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">$${fmt(s.stock_sl)} (${fmt(s.sl_pct, 1)}%)</div></div>
                 <div class="stat-mini"><div style="color:var(--ink-muted);">⏰ 檢視/續抱日</div><div class="mono" style="font-weight:800;font-size:12px;">${(s.exit_review_date || '').slice(5)}</div></div>
               </div>`;
+            card.querySelector(".stk-copy-btn").addEventListener("click", () => {
+              const ord = `[QuantPulse v6.0 正股碎股] BUY ${s.symbol} ${fmt(s.allocShares, 4)}股 (~$${fmt(s.allocUsd, 0)}, 權重 ${fmt(s.weightPctNorm, 1)}%) @ 限價 $${fmt(s.spot)} | 收市確認止蝕 $${fmt(s.stock_sl)} (${fmt(s.sl_pct, 1)}%) | 24日續抱檢視 ${s.exit_review_date || '—'}`;
+              copyOrderTicket(ord, s.symbol);
+            });
             card.querySelector(".stk-chart-btn").addEventListener("click", () => openStockChart(s.symbol));
             card.querySelector(".track-stk-btn").addEventListener("click", () => {
               addStockPosition({
@@ -1325,11 +1412,12 @@ __DATA_INIT_BLOCK__
                   <span class="badge ${isBull ? 'badge-bull' : 'badge-bear'}">${isBull ? '🟢 買升' : '🔴 買跌'}</span>
                   <b class="mono" style="font-size:18px;">${escHtml(a.symbol)}</b>
                   <span class="mono" style="font-size:12px;color:var(--ink-muted);">$${fmt(a.spot)}</span>
-                  <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v5.6')}</span>
+                  <span class="badge badge-soft mono">${escHtml(a.app_version || DATA.app_version || 'v6.0')}</span>
                   ${rateWarn ? `<span class="badge badge-bear">⚠️ 利率敏感</span>` : ''}
                 </div>
                 <div class="mono" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">BUY $${a.long_strike}${a.opt_type[0]} / SELL $${a.short_strike}${a.opt_type[0]} · ${a.expiry} · 換月 ${a.roll_exit_date.slice(5)}</div>
               </div>
+              <button class="pill-btn opt-copy-btn" title="一鍵複製期權價差指令">📋</button>
               <button class="grad-btn track-btn" style="padding:7px 13px;font-size:12px;">＋記倉</button>
             </div>
             <div class="grid-4" style="font-size:12px;">
@@ -1338,6 +1426,10 @@ __DATA_INIT_BLOCK__
               <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🎯 GTC +65% 止盈</div><div class="mono" style="font-weight:800;font-size:14px;color:var(--accent);">$${a.gtc_tp_sh}</div></div>
               <div class="stat-mini"><div style="color:var(--ink-muted);font-size:11px;">🛑 止蝕 (收市確認)</div><div class="mono" style="font-weight:800;font-size:13px;color:var(--bear);">正股 $${a.stock_sl ? fmt(a.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權-40% $${a.gtc_sl_sh ?? '—'}</div></div>
             </div>`;
+          card.querySelector(".opt-copy-btn").addEventListener("click", () => {
+            const ord = `[QuantPulse v6.0 期權價差] ${a.symbol} (${a.expiry}) BUY ${a.effQty}張 $${a.long_strike}${a.opt_type[0]} / SELL ${a.effQty}張 $${a.short_strike}${a.opt_type[0]} @ 限價淨借方 ≤$${fmt(a.entry_debit_sh)} (總成本 $${fmt(a.debit_usd * a.effQty, 0)}) | 成交即掛 GTC 止盈 $${a.gtc_tp_sh} (+65%) | 收市止蝕參考: 正股 $${a.stock_sl ? fmt(a.stock_sl) : '—'} / 期權 $${a.gtc_sl_sh ?? '—'} | 14DTE換月 ${a.roll_exit_date}`;
+            copyOrderTicket(ord, a.symbol);
+          });
           card.querySelector(".track-btn").addEventListener("click", () => {
             addTrackedPosition({
               symbol: a.symbol, strategy: a.strategy, expiry: a.expiry, roll_exit_date: a.roll_exit_date,
@@ -1443,6 +1535,7 @@ __DATA_INIT_BLOCK__
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${escHtml(o.primary_legs)}</div>
               </div>
+              <button class="pill-btn exp-copy" style="font-weight:700;" title="複製落盤指令">📋</button>
               <button class="pill-btn exp-chart" style="font-weight:700;" title="睇圖表分析">📈</button>
               <button class="pill-btn exp-track" style="font-weight:800;">＋記倉</button>
             </div>
@@ -1452,6 +1545,10 @@ __DATA_INIT_BLOCK__
               <div class="stat-mini"><div style="color:var(--ink-muted);">🛑 止蝕(收市)</div><div class="mono" style="font-weight:800;color:var(--bear);">$${o.stock_sl ? fmt(o.stock_sl) : '—'}</div><div class="mono" style="font-size:10px;color:var(--ink-muted);">期權 $${o.primary_gtc_sl_sh ?? '—'}</div></div>
               <div class="stat-mini"><div style="color:var(--ink-muted);">歷史勝率</div><div class="mono" style="font-weight:800;">${fmt(o.primary_emp_touch_pop ?? o.primary_pop, 1)}%</div></div>
             </div>`;
+          card.querySelector(".exp-copy").addEventListener("click", () => {
+            const ord = `[QuantPulse v6.0 期權候選 ${o.tier}] ${o.symbol} (${o.expiry}) ${o.primary_legs} | GTC 止盈 $${o.primary_gtc_tp_sh} | 收市止蝕參考: 正股 $${o.stock_sl ? fmt(o.stock_sl) : '—'} / 期權 $${o.primary_gtc_sl_sh ?? '—'} | 換月 ${o.roll_exit_date}`;
+            copyOrderTicket(ord, o.symbol);
+          });
           card.querySelector(".exp-chart").addEventListener("click", () => openStockChart(o.symbol));
           card.querySelector(".exp-track").addEventListener("click", () => {
             addTrackedPosition({
@@ -1593,7 +1690,7 @@ __DATA_INIT_BLOCK__
       if (scEl) {
         scEl.innerHTML = scRows.length
           ? `<div class="bt-table-wrap"><table class="bt-table mono">
-              <thead><tr><th>結構方案</th><th>10年總回報</th><th>年化 CAGR</th><th>最大回撤</th><th>Sharpe</th></tr></thead>
+              <thead><tr><th>結構方案</th><th>10年總回報</th><th>年化 CAGR</th><th>最大回撤</th><th>Sharpe</th><th>Calmar</th></tr></thead>
               <tbody>
                 ${scRows.map(r => `<tr>
                   <td style="font-weight:700;">${escHtml(r.label_zh)}</td>
@@ -1601,11 +1698,12 @@ __DATA_INIT_BLOCK__
                   <td>${escHtml(fmtSignedPct(r.cagr_pct, 1))}</td>
                   <td>${escHtml(fmtPct(r.max_dd_pct, 1))}</td>
                   <td style="font-weight:800;">${escHtml(fmt(r.sharpe, 2))}</td>
+                  <td>${r.calmar !== undefined ? escHtml(fmt(r.calmar, 2)) : '—'}</td>
                 </tr>`).join("")}
               </tbody>
             </table></div>
             <div style="color:var(--ink-muted);line-height:1.5;">
-              💡 結論：<b>單腿裸買 Call</b> 遇 VRP 及 Theta 侵蝕（大熊市回撤極深），絕不建議 $8,000 小帳戶重倉；<b>2腿槓鈴價差</b> 適合細注 ($200) 搏高槓桿 ROC 兼保留熊市對沖；如方向常中、又唔想受期權價差/Theta 折磨，<b>50%–75% 正股碎股＋美債現金</b> 反而有最高 Sharpe 及最細回撤！
+              💡 結論：<b>單腿裸買 Call</b> 遇 VRP 及 Theta 侵蝕（大熊市回撤極深），絕不建議 $8,000 小帳戶重倉；<b>v6.0 雙軌 50/25/25</b> 結合反波動率風險平價正股與 2 腿正偏度價差，兼顧長線爆發力與熊市抗跌；若偏好極低回撤與零期權摩擦，<b>純碎股穩健 75/0/25</b> 擁有最高 Sharpe (1.07) 與 Calmar (1.13)！
             </div>`
           : `<div style="color:var(--ink-muted);">暫無結構比較數據。</div>`;
       }
@@ -1639,12 +1737,29 @@ __DATA_INIT_BLOCK__
         : `<div style="color:var(--ink-muted);">暫無迫近特別事件。</div>`;
     }
 
-    // Smooth Colorful Multi-Year Equity Chart (handles 50..300+ points cleanly on desktop & mobile)
+    // Smooth Colorful Multi-Year Multi-Curve Equity Chart (v6.0 Dual-Track / Stock75 / Barbell vs SPY + Drawdown Tooltip)
     const canvas = document.getElementById("eqCanvas");
     const ctx = canvas.getContext("2d");
     let eqPadRight = 64;
-    function drawEqChart() {
+    let eqCurveMode = "all";
+    function getEqSeriesBundle() {
       const cv = (PORT_BT && PORT_BT.curve) || [];
+      const mc = (PORT_BT && PORT_BT.mode_curves) || {};
+      const hasDual = Array.isArray(mc.dual) && mc.dual.length === cv.length;
+      const hasS75 = Array.isArray(mc.stock75) && mc.stock75.length === cv.length;
+      return { cv, dual: hasDual ? mc.dual : null, stock75: hasS75 ? mc.stock75 : null };
+    }
+    function computeRunningDd(arr) {
+      if (!arr || !arr.length) return [];
+      let pk = -Infinity;
+      return arr.map(v => {
+        const n = Number(v) || 0;
+        if (n > pk) pk = n;
+        return pk > 0 ? ((n - pk) / pk) * 100 : 0;
+      });
+    }
+    function drawEqChart() {
+      const { cv, dual, stock75 } = getEqSeriesBundle();
       if (!cv.length) return;
       const wrap = document.getElementById("chartWrap");
       const rect = wrap.getBoundingClientRect();
@@ -1654,7 +1769,23 @@ __DATA_INIT_BLOCK__
       canvas.height = Math.round(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const W = rect.width, H = rect.height;
-      const vals = [...cv.map(x => Number(x.p)), ...cv.map(x => Number(x.spy))].filter(Number.isFinite);
+
+      const barbArr = cv.map(x => Number(x.p));
+      const spyArr = cv.map(x => Number(x.spy));
+      const activeLines = [];
+      if (eqCurveMode === "dual" && dual) {
+        activeLines.push({ key: "dual", arr: dual, col: "#8b5cf6", lw: 2.6, fill: "rgba(139,92,246,0.22)" });
+      } else if (eqCurveMode === "stock75" && stock75) {
+        activeLines.push({ key: "stock75", arr: stock75, col: "#10b981", lw: 2.6, fill: "rgba(16,185,129,0.22)" });
+      } else if (eqCurveMode === "barbell" || (!dual && !stock75)) {
+        activeLines.push({ key: "barbell", arr: barbArr, col: "#ec4899", lw: 2.6, fill: "rgba(236,72,153,0.22)" });
+      } else {
+        if (dual) activeLines.push({ key: "dual", arr: dual, col: "#8b5cf6", lw: 2.5, fill: "rgba(139,92,246,0.16)" });
+        activeLines.push({ key: "barbell", arr: barbArr, col: "#ec4899", lw: 2.2, fill: null });
+        if (stock75) activeLines.push({ key: "stock75", arr: stock75, col: "#10b981", lw: 2.2, fill: null });
+      }
+
+      const vals = [...spyArr, ...activeLines.flatMap(l => l.arr)].filter(Number.isFinite);
       if (!vals.length) return;
       const minV = Math.min(...vals) * 0.97, maxV = Math.max(...vals) * 1.02;
       ctx.font = "11px ui-monospace, monospace";
@@ -1680,7 +1811,6 @@ __DATA_INIT_BLOCK__
         ctx.fillText(fmtDollar(val), W - pad.right + 6, y + 4);
       }
 
-      // Compute clean non-overlapping X-axis ticks (calendar years for >=3Y, YY-MM for shorter runs)
       const firstYr = parseInt(String(cv[0].d || "").slice(0, 4), 10);
       const lastYr = parseInt(String(cv[cv.length - 1].d || "").slice(0, 4), 10);
       const spanYrs = (Number.isFinite(firstYr) && Number.isFinite(lastYr)) ? (lastYr - firstYr) : 0;
@@ -1718,42 +1848,61 @@ __DATA_INIT_BLOCK__
         ctx.fillText(tk.lbl, drawX, H - 8);
       });
 
-      // SPY line
+      // SPY benchmark dashed line
       ctx.save();
-      ctx.strokeStyle = "#06b6d4"; ctx.lineWidth = 1.8; ctx.lineJoin = "round"; ctx.setLineDash([4, 3]); ctx.beginPath();
-      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.spy); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+      ctx.strokeStyle = "#06b6d4"; ctx.lineWidth = 1.7; ctx.lineJoin = "round"; ctx.setLineDash([4, 3]); ctx.beginPath();
+      spyArr.forEach((v, i) => { const x = xFor(i), y = yFor(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
       ctx.stroke(); ctx.restore();
 
-      // Barbell gradient area
-      const areaGrad = ctx.createLinearGradient(0, pad.top, 0, H - pad.bottom);
-      areaGrad.addColorStop(0, "rgba(236,72,153,0.28)");
-      areaGrad.addColorStop(1, "rgba(124,58,237,0.02)");
-      ctx.beginPath();
-      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.p); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
-      ctx.lineTo(xFor(cv.length - 1), H - pad.bottom);
-      ctx.lineTo(xFor(0), H - pad.bottom);
-      ctx.closePath();
-      ctx.fillStyle = areaGrad;
-      ctx.fill();
-
-      // Barbell vibrant stroke
-      const lnGrad = ctx.createLinearGradient(pad.left, 0, W - pad.right, 0);
-      lnGrad.addColorStop(0, "#7c3aed"); lnGrad.addColorStop(1, "#ec4899");
-      ctx.beginPath();
-      ctx.strokeStyle = lnGrad; ctx.lineWidth = cv.length > 140 ? 2.4 : 3; ctx.lineJoin = "round";
-      cv.forEach((pt, i) => { const x = xFor(i), y = yFor(pt.p); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
-      ctx.stroke();
+      // Primary soft gradient fill + crisp lines
+      activeLines.forEach((ln) => {
+        if (ln.fill) {
+          const areaGrad = ctx.createLinearGradient(0, pad.top, 0, H - pad.bottom);
+          areaGrad.addColorStop(0, ln.fill);
+          areaGrad.addColorStop(1, "rgba(124,58,237,0.01)");
+          ctx.beginPath();
+          ln.arr.forEach((v, i) => { const x = xFor(i), y = yFor(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+          ctx.lineTo(xFor(ln.arr.length - 1), H - pad.bottom);
+          ctx.lineTo(xFor(0), H - pad.bottom);
+          ctx.closePath();
+          ctx.fillStyle = areaGrad;
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.strokeStyle = ln.col;
+        ctx.lineWidth = ln.lw;
+        ctx.lineJoin = "round";
+        ln.arr.forEach((v, i) => { const x = xFor(i), y = yFor(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+        ctx.stroke();
+      });
     }
     function showEqTip(clientX) {
-      const cv = (PORT_BT && PORT_BT.curve) || [];
+      const { cv, dual, stock75 } = getEqSeriesBundle();
       if (!cv.length) return;
       const rect = canvas.getBoundingClientRect();
       const frac = Math.max(0, Math.min(1, (clientX - rect.left - 10) / Math.max(1, rect.width - 10 - eqPadRight)));
-      const pt = cv[Math.round(frac * (cv.length - 1))];
+      const idx = Math.round(frac * (cv.length - 1));
+      const pt = cv[idx];
+      const barbDd = computeRunningDd(cv.map(x => x.p))[idx] || 0;
+      const dualDd = dual ? (computeRunningDd(dual)[idx] || 0) : 0;
+      const s75Dd = stock75 ? (computeRunningDd(stock75)[idx] || 0) : 0;
+      const regZh = pt.reg === "RISK_ON" ? "☀️多頭" : (pt.reg === "RISK_OFF" ? "☂️防禦" : "🌤震盪");
+      const lines = [`<b>${escHtml(pt.d)}</b> · ${regZh}`];
+      if (dual && (eqCurveMode === "all" || eqCurveMode === "dual")) lines.push(`<span style="color:#8b5cf6;">⚡雙軌 $${fmt(dual[idx], 0)}</span> (${fmt(dualDd, 1)}%)`);
+      if (stock75 && (eqCurveMode === "all" || eqCurveMode === "stock75")) lines.push(`<span style="color:#10b981;">📈純碎股 $${fmt(stock75[idx], 0)}</span> (${fmt(s75Dd, 1)}%)`);
+      if (eqCurveMode === "all" || eqCurveMode === "barbell" || (!dual && !stock75)) lines.push(`<span style="color:#ec4899;">🛡️槓鈴 $${fmt(pt.p, 0)}</span> (${fmt(barbDd, 1)}%)`);
+      lines.push(`<span style="color:#06b6d4;">SPY $${fmt(pt.spy, 0)}</span>`);
       const tip = document.getElementById("chartTip");
       tip.classList.remove("hidden");
-      tip.innerHTML = `<b>${escHtml(pt.d)}</b><br/>槓鈴 $${fmt(pt.p, 0)} · SPY $${fmt(pt.spy, 0)}`;
+      tip.innerHTML = lines.join("<br/>");
     }
+    document.querySelectorAll(".eq-mode-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        eqCurveMode = btn.dataset.eqm || "all";
+        document.querySelectorAll(".eq-mode-btn").forEach(b => b.classList.toggle("active", b === btn));
+        requestAnimationFrame(drawEqChart);
+      });
+    });
     canvas.addEventListener("mousemove", (ev) => showEqTip(ev.clientX));
     canvas.addEventListener("touchmove", (ev) => { if (ev.touches && ev.touches[0]) showEqTip(ev.touches[0].clientX); }, { passive: true });
     canvas.addEventListener("mouseleave", () => document.getElementById("chartTip").classList.add("hidden"));
@@ -2778,8 +2927,8 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
     options_data = safe_read_json(opt_json, default={}, logger=LOG).get("results", [])
 
     rows = []
-    series = {}
     charts = {}
+    ohlcv_map = storage.get_ohlcv_bulk(sc["symbol"].astype(str).tolist())
     for _, r in sc.iterrows():
         s = str(r["symbol"])
         b = bt_map.get(s, {})
@@ -2827,42 +2976,24 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
             }
         )
 
-        df = storage.get_ohlcv(s)
-        if not df.empty:
-            df["ma50"] = df["close"].rolling(50).mean()
-            df["ma200"] = df["close"].rolling(200).mean()
-            sub = df.tail(76).iloc[::3]
-            if sub.index[-1] != df.index[-1]:
-                sub = pd.concat([sub, df.tail(1)])
-            series[s] = {
-                "d": [pd.to_datetime(x).strftime("%m-%d") for x in sub["trade_date"]],
-                "c": [round(float(x), 2) for x in sub["close"]],
-                "m50": [round(float(x), 2) if pd.notna(x) else None for x in sub["ma50"]],
-                "m200": [round(float(x), 2) if pd.notna(x) else None for x in sub["ma200"]],
-            }
-            # Integrated offline Technical Chart payload (120 daily bars + Elliott Wave + Channel + Fib)
-            c_tail = df.sort_values("trade_date").tail(120).copy()
-            if len(c_tail) >= 10:
-                bars_compact = []
-                candles_dicts = []
-                for _, row_c in c_tail.iterrows():
-                    ds = pd.to_datetime(row_c["trade_date"]).strftime("%Y-%m-%d")
-                    o_v = round(float(row_c["open"]), 2)
-                    h_v = round(float(row_c["high"]), 2)
-                    l_v = round(float(row_c["low"]), 2)
-                    c_v = round(float(row_c["close"]), 2)
-                    v_v = int(float(row_c["volume"]) or 0) if pd.notna(row_c.get("volume")) else 0
-                    bars_compact.append([ds, o_v, h_v, l_v, c_v, v_v])
-                    candles_dicts.append({"time": ds, "open": o_v, "high": h_v, "low": l_v, "close": c_v, "volume": v_v})
-                ew_res = compute_elliott_wave(candles_dicts, sensitivity="standard", interval="1d")
-                fib_res = compute_fibonacci(candles_dicts, mode="swing", fib_scale="auto", elliott=ew_res)
-                ch_res = compute_channel_lines(candles_dicts, use_log=(fib_res.get("scale_used") == "log"))
-                charts[s] = {"b": bars_compact, "ew": ew_res, "ch": ch_res, "fib": fib_res}
+        df = ohlcv_map.get(s, pd.DataFrame())
+        if not df.empty and len(df) >= 10:
+            # v6.0 Compact 120-bar offline payload: JS `buildTcObject` computes Elliott/Channel/Fib on-the-fly in <2ms (-530 KB JSON!)
+            c_tail = df.tail(120)
+            ds_list = pd.to_datetime(c_tail["trade_date"]).dt.strftime("%Y-%m-%d").tolist()
+            o_list = c_tail["open"].astype(float).round(2).tolist()
+            h_list = c_tail["high"].astype(float).round(2).tolist()
+            l_list = c_tail["low"].astype(float).round(2).tolist()
+            cl_list = c_tail["close"].astype(float).round(2).tolist()
+            v_list = c_tail["volume"].fillna(0).astype(float).astype(int).tolist()
+            charts[s] = {"b": [[d_i, o_i, h_i, l_i, c_i, v_i] for d_i, o_i, h_i, l_i, c_i, v_i in zip(ds_list, o_list, h_list, l_list, cl_list, v_list)]}
 
     row_map = {str(r["s"]): r for r in rows}
     short_commit = get_short_commit(Path(settings["_project_root"]))
-    # Enrich options & target_portfolio allocations with explicit closing-basis stock_sl, version & rate-sensitivity flags!
-    for o in options_data:
+    # Enrich options & strip redundant nested `bcs`/`bps` sub-dicts from dashboard JSON (-105 KB!)
+    options_slim = []
+    for o_orig in options_data:
+        o = {k: v for k, v in o_orig.items() if k not in ("bcs", "bps")}
         sym = str(o.get("symbol") or "")
         ri = row_map.get(sym, {})
         is_bull = o.get("primary_payoff_type") == "DEBIT_BULL"
@@ -2876,6 +3007,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         o["rate_sensitive"] = is_rate_sensitive(sym, str(o.get("sector") or ri.get("sec") or ""))
         o["app_version"] = APP_VERSION
         o["git_commit"] = short_commit
+        options_slim.append(o)
 
     for a in (target_portfolio or {}).get("allocations", []):
         sym = str(a.get("symbol") or "")
@@ -2895,7 +3027,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
     history_entries = update_recommendation_history(
         project_root=Path(settings["_project_root"]),
         run_date=date_str,
-        options_data=options_data,
+        options_data=options_slim,
         rows=rows,
         target_portfolio=target_portfolio,
         macro_regime=macro_regime,
@@ -2909,7 +3041,7 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "run_date": date_str,
         "app_version": APP_VERSION,
         "git_commit": short_commit,
-        "model_version": "v5.6_barbell_dual_track",
+        "model_version": "v6.0_risk_parity_dual_track",
         "bull_count": sum(1 for r in rows if r.get("act") == "BULL_ALPHA"),
         "bear_count": sum(1 for r in rows if r.get("act") == "BEAR_SHORT"),
         "macro_regime": macro_regime,
@@ -2917,12 +3049,12 @@ def build_dashboard_payload(settings: dict, run_date: str | None = None) -> dict
         "target_portfolio": target_portfolio,
         "stock_sleeve": stock_sleeve,
         "rows": rows,
-        "series": series,
+        "series": {},
         "charts": charts,
         "equity": {},
         "trades": {},
         "catalysts": catalysts,
-        "options": options_data,
+        "options": options_slim,
         "history_stats": history_stats,
         "history": history_entries[:180],
     }

@@ -463,7 +463,7 @@ class QuantStorage:
         with self._connect() as conn:
             conn.executemany(sql, payload)
 
-    def save_backtest_metric(self, run_date: str, metric: dict[str, Any]) -> None:
+    def save_backtest_metrics_batch(self, run_date: str, metrics: Iterable[dict[str, Any]]) -> None:
         now = _utc_now()
         sql = """
         INSERT INTO backtest_metrics (
@@ -486,28 +486,58 @@ class QuantStorage:
             details_json=excluded.details_json,
             created_at=excluded.created_at
         """
-        with self._connect() as conn:
-            conn.execute(
-                sql,
-                (
-                    run_date,
-                    metric["symbol"],
-                    metric.get("strategy_name", "trend_ma_breakout"),
-                    metric.get("total_trades", 0),
-                    metric.get("win_rate", 0.0),
-                    metric.get("max_drawdown", 0.0),
-                    metric.get("sharpe_ratio", 0.0),
-                    metric.get("total_return", 0.0),
-                    metric.get("cagr", 0.0),
-                    metric.get("profit_factor", 0.0),
-                    metric.get("suggested_entry"),
-                    metric.get("suggested_target"),
-                    metric.get("suggested_stop_loss"),
-                    metric.get("risk_reward_ratio"),
-                    json.dumps(metric.get("details", {}), ensure_ascii=False, default=str),
-                    now,
-                ),
+        payload = [
+            (
+                run_date,
+                m["symbol"],
+                m.get("strategy_name", "trend_ma_breakout"),
+                m.get("total_trades", 0),
+                m.get("win_rate", 0.0),
+                m.get("max_drawdown", 0.0),
+                m.get("sharpe_ratio", 0.0),
+                m.get("total_return", 0.0),
+                m.get("cagr", 0.0),
+                m.get("profit_factor", 0.0),
+                m.get("suggested_entry"),
+                m.get("suggested_target"),
+                m.get("suggested_stop_loss"),
+                m.get("risk_reward_ratio"),
+                json.dumps(m.get("details", {}), ensure_ascii=False, default=str),
+                now,
             )
+            for m in metrics
+        ]
+        if not payload:
+            return
+        with self._connect() as conn:
+            conn.executemany(sql, payload)
+
+    def save_backtest_metric(self, run_date: str, metric: dict[str, Any]) -> None:
+        self.save_backtest_metrics_batch(run_date, [metric])
+
+    def get_ohlcv_bulk(self, symbols: Iterable[str] | None = None) -> dict[str, pd.DataFrame]:
+        sym_list = [str(s) for s in symbols] if symbols is not None else []
+        with self._connect() as conn:
+            if sym_list:
+                placeholders = ",".join("?" for _ in sym_list)
+                query = f"""
+                SELECT symbol, market, trade_date, open, high, low, close, volume, turnover, source
+                FROM ohlcv_daily
+                WHERE symbol IN ({placeholders})
+                ORDER BY symbol ASC, trade_date ASC
+                """
+                df = pd.read_sql_query(query, conn, params=tuple(sym_list))
+            else:
+                query = """
+                SELECT symbol, market, trade_date, open, high, low, close, volume, turnover, source
+                FROM ohlcv_daily
+                ORDER BY symbol ASC, trade_date ASC
+                """
+                df = pd.read_sql_query(query, conn)
+        if df.empty:
+            return {}
+        df["trade_date"] = pd.to_datetime(df["trade_date"])
+        return {str(sym): grp.reset_index(drop=True) for sym, grp in df.groupby("symbol", sort=False)}
 
     def get_ohlcv(self, symbol: str) -> pd.DataFrame:
         query = """
